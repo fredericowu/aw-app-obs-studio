@@ -1,0 +1,83 @@
+"""``obs_status``: what is true about the Mac right now, with each failure
+reported as itself and never as healthy.
+
+States reported here (the stream states come with the host agent in later
+PRs): ``setup_error`` (app not configured), ``host_not_found``,
+``host_offline``, ``not_installed``, ``installing``, ``installed``,
+``stale`` (the agent's own state file stopped updating) and ``unreachable``
+(the host answered but the probe did not).
+"""
+from __future__ import annotations
+
+import json
+import time
+
+from . import remote_host, settings
+
+STALE_AFTER_S = 180
+PROBE_TIMEOUT_S = 12
+
+# One round trip. No secret is read, nothing is written. The state file is
+# the host agent's own (agent.py writes it; PR 2).
+PROBE = (
+    "echo OS=$(sw_vers -productVersion 2>/dev/null) ARCH=$(uname -m); "
+    "if [ -f \"$HOME/.aw-obs-studio/state.json\" ]; then "
+    "echo STATE=$(cat \"$HOME/.aw-obs-studio/state.json\" | tr -d '\\n'); "
+    "else echo STATE=NONE; fi"
+)
+
+
+def _parse_probe(out: str) -> tuple[dict, dict | None]:
+    facts: dict = {}
+    state: dict | None = None
+    for line in out.splitlines():
+        if line.startswith("OS="):
+            for part in line.split():
+                key, _, value = part.partition("=")
+                facts[key.lower()] = value
+        elif line.startswith("STATE="):
+            raw = line[len("STATE="):].strip()
+            if raw and raw != "NONE":
+                try:
+                    state = json.loads(raw)
+                except ValueError:
+                    state = None
+                if not isinstance(state, dict) or not isinstance(state.get("state"), str) \
+                        or not state["state"]:
+                    state = {"state": "setup_error",
+                             "error": "state.json is not an object with a state"}
+    return facts, state
+
+
+def classify(state: dict | None, now: float | None = None) -> dict:
+    """Turn the agent's state file (or its absence) into a reportable state."""
+    if state is None:
+        return {"state": "not_installed"}
+    if not isinstance(state, dict) or not isinstance(state.get("state"), str) or not state["state"]:
+        return {"state": "setup_error", "error": "agent state is not an object with a state"}
+    now = time.time() if now is None else now
+    updated = state.get("updated_at")
+    if isinstance(updated, (int, float)) and now - updated > STALE_AFTER_S:
+        return {"state": "stale", "age_s": int(now - updated), "agent_state": state.get("state")}
+    return {"state": state["state"], **({"error": state["error"]} if state.get("error") else {})}
+
+
+def obs_status(config: dict | None, host_override: str | None = None, now: float | None = None) -> dict:
+    cfg = settings.resolve(config)
+    host_id = host_override or cfg["remote_host_id"]
+    out: dict = {"remote_host_id": host_id, "checked_at": int(time.time() if now is None else now)}
+    try:
+        stdout, stderr, code = remote_host.exec(PROBE, timeout=PROBE_TIMEOUT_S,
+                                                host_override=host_override)
+    except remote_host.NotConfigured as exc:
+        return {**out, "state": "setup_error", "error": str(exc)}
+    except remote_host.HostOffline as exc:
+        return {**out, "state": "host_offline", "error": str(exc)}
+    except remote_host.HostNotFound as exc:
+        return {**out, "state": "host_not_found", "error": str(exc)}
+    except (remote_host.HostCommandFailed, RuntimeError, OSError) as exc:
+        return {**out, "state": "unreachable", "error": str(exc)[:300]}
+    if code != 0:
+        return {**out, "state": "unreachable", "error": f"probe exit {code}: {stderr[:200]}"}
+    facts, agent_state = _parse_probe(stdout)
+    return {**out, **facts, **classify(agent_state, now)}
