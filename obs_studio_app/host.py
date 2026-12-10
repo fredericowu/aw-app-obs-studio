@@ -1,0 +1,147 @@
+"""Everything the app does on the Mac: install the pinned OBS build and the
+host agent, and talk to the agent over loopback through remote-host exec.
+
+No secret ever appears in an exec command string: the agent's control token
+is read on the Mac (``$(cat ...)``) and key files travel through fs/upload.
+Every call here returns within the 30 s budget; the install itself runs
+detached on the Mac and is observed through its state file.
+"""
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import shlex
+import tempfile
+import time
+
+from . import remote_host
+
+OBS_VERSION = "33.0.3"
+OBS_URL = ("https://github.com/obsproject/obs-studio/releases/download/"
+           f"{OBS_VERSION}/OBS-Studio-{OBS_VERSION}-macOS-Apple.dmg")
+# Published digest of the release asset (GitHub API, asset.digest). A different
+# file fails the install; nothing is ever run from an unverified download.
+OBS_SHA256 = "92212873b6f84c54285203cac3f846590ac00dfad76b312cf266100ff5edf0c8"
+
+LABEL = "com.aw.obs-studio-agent"
+AGENT_SRC = pathlib.Path(__file__).parent / "agent"
+AGENT_FILES = ("agent.py", "relay.py", "obs_ws.py")
+CONTROL = "http://127.0.0.1:47810"
+CALL_TIMEOUT_S = 25
+
+
+class AgentError(RuntimeError):
+    """The host agent answered with an error, or did not answer."""
+
+
+PLIST = """<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>{label}</string>
+<key>ProgramArguments</key><array><string>/usr/bin/python3</string><string>{home}/.aw-obs-studio/agent/agent.py</string></array>
+<key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
+<key>ProcessType</key><string>Interactive</string>
+<key>StandardOutPath</key><string>{home}/.aw-obs-studio/logs/launchd.log</string>
+<key>StandardErrorPath</key><string>{home}/.aw-obs-studio/logs/launchd.log</string>
+</dict></plist>
+"""
+
+
+def render_plist(home: str) -> str:
+    return PLIST.format(label=LABEL, home=home)
+
+
+def _exec(command: str, host_override: str | None, timeout: int = CALL_TIMEOUT_S) -> str:
+    out, err, code = remote_host.exec(command, timeout=timeout, host_override=host_override)
+    if code != 0:
+        raise AgentError(f"host command failed ({code}): {(err or out)[:200]}")
+    return out
+
+
+def install(host_override: str | None = None) -> dict:
+    """Upload the agent, register the LaunchAgent, start the detached OBS
+    install. Idempotent: re-running upgrades the agent files in place."""
+    home = _exec("echo $HOME", host_override, 15).strip()
+    if not home.startswith("/"):
+        raise AgentError("could not resolve the Mac home directory")
+    root = f"{home}/.aw-obs-studio"
+    _exec(f"mkdir -p {shlex.quote(home)}/Library/LaunchAgents {shlex.quote(root)}/agent {shlex.quote(root)}/logs "
+          f"{shlex.quote(root)}/secrets && chmod 700 {shlex.quote(root)} "
+          f"{shlex.quote(root)}/secrets", host_override, 15)
+    for name in AGENT_FILES:
+        remote_host.upload(str(AGENT_SRC / name), f"{root}/agent/{name}", host_override=host_override)
+    remote_host.upload(str(AGENT_SRC / "install.sh"), f"{root}/install.sh", host_override=host_override)
+    with tempfile.NamedTemporaryFile("w", suffix=".plist", delete=False) as tmp:
+        tmp.write(render_plist(home))
+    try:
+        remote_host.upload(tmp.name, f"{home}/Library/LaunchAgents/{LABEL}.plist",
+                           host_override=host_override)
+    finally:
+        os.unlink(tmp.name)
+    plist = shlex.quote(f"{home}/Library/LaunchAgents/{LABEL}.plist")
+    # Detached: the download and copy take a minute, far past the 30 s budget.
+    _exec(
+        f"chmod 755 {shlex.quote(root)}/install.sh && "
+        f"(nohup {shlex.quote(root)}/install.sh {shlex.quote(OBS_URL)} {OBS_SHA256} {OBS_VERSION} "
+        f">{shlex.quote(root)}/logs/install.log 2>&1 &) ; "
+        f"launchctl bootout gui/$(id -u)/{LABEL} 2>/dev/null; "
+        f"launchctl bootstrap gui/$(id -u) {plist} && echo bootstrapped",
+        host_override)
+    return {"state": "installing", "obs_version": OBS_VERSION, "sha256": OBS_SHA256}
+
+
+def set_office_key(value: str, host_override: str | None = None) -> dict:
+    """Deliver the read-only Office key to the Mac as a 0600 file. The value
+    only ever travels through fs/upload."""
+    if not value or len(value) > 512 or any(c.isspace() for c in value):
+        raise AgentError("key looks malformed")
+    home = _exec("echo $HOME", host_override, 15).strip()
+    fd, path = tempfile.mkstemp(suffix=".key")
+    try:
+        os.write(fd, value.encode())
+        os.close(fd)
+        os.chmod(path, 0o600)
+        remote_host.upload(path, f"{home}/.aw-obs-studio/secrets/office.key", host_override=host_override)
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+    _exec(f"chmod 600 {shlex.quote(home)}/.aw-obs-studio/secrets/office.key", host_override, 15)
+    return {"ok": True}
+
+
+def agent_call(path: str, body: dict | None = None, host_override: str | None = None,
+               method: str | None = None) -> dict:
+    method = method or ("POST" if body is not None else "GET")
+    cmd = (f"curl -s -m {CALL_TIMEOUT_S - 5} -X {method} "
+           "-H \"X-Aw-Token: $(cat $HOME/.aw-obs-studio/secrets/control.token 2>/dev/null)\" ")
+    if body is not None:
+        cmd += f"-d {shlex.quote(json.dumps(body))} "
+    cmd += shlex.quote(CONTROL + path)
+    out = _exec(cmd, host_override)
+    try:
+        data = json.loads(out)
+    except ValueError as exc:
+        raise AgentError("the host agent is not answering") from exc
+    if isinstance(data, dict) and data.get("error"):
+        raise AgentError(str(data["error"])[:300])
+    return data
+
+
+def bench_start(seconds: int = 120, host_override: str | None = None) -> dict:
+    return agent_call("/bench/start", {"seconds": int(seconds)}, host_override)
+
+
+def bench_result(host_override: str | None = None) -> dict:
+    return agent_call("/bench", None, host_override)
+
+
+def screenshot(dest_dir: str | None = None, host_override: str | None = None) -> dict:
+    remote = agent_call("/screenshot", {}, host_override)["path"]
+    base = pathlib.Path(dest_dir or os.path.join(
+        os.environ.get("AW_WORKSPACE_CONTAINER_DIR", "/opt/aw-workspace"), ".tmp", "obs-studio"))
+    local = base / f"obs-{int(time.time())}.png"
+    size = remote_host.download(remote, str(local), host_override=host_override)
+    return {"path": str(local), "bytes": size}

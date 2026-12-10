@@ -23,14 +23,24 @@ PROBE = (
     "echo OS=$(sw_vers -productVersion 2>/dev/null) ARCH=$(uname -m); "
     "if [ -f \"$HOME/.aw-obs-studio/state.json\" ]; then "
     "echo STATE=$(cat \"$HOME/.aw-obs-studio/state.json\" | tr -d '\\n'); "
-    "else echo STATE=NONE; fi"
+    "else echo STATE=NONE; fi; "
+    "if [ -f \"$HOME/.aw-obs-studio/install.json\" ]; then "
+    "echo INSTALL=$(cat \"$HOME/.aw-obs-studio/install.json\" | tr -d '\\n'); fi"
 )
 
 
-def _parse_probe(out: str) -> tuple[dict, dict | None]:
+def _parse_probe(out: str) -> tuple[dict, dict | None, dict | None]:
     facts: dict = {}
     state: dict | None = None
+    install: dict | None = None
     for line in out.splitlines():
+        if line.startswith("INSTALL="):
+            try:
+                loaded = json.loads(line[len("INSTALL="):])
+            except ValueError:
+                loaded = None
+            install = loaded if isinstance(loaded, dict) else None
+            continue
         if line.startswith("OS="):
             for part in line.split():
                 key, _, value = part.partition("=")
@@ -46,12 +56,20 @@ def _parse_probe(out: str) -> tuple[dict, dict | None]:
                         or not state["state"]:
                     state = {"state": "setup_error",
                              "error": "state.json is not an object with a state"}
-    return facts, state
+    return facts, state, install
 
 
-def classify(state: dict | None, now: float | None = None) -> dict:
-    """Turn the agent's state file (or its absence) into a reportable state."""
+def classify(state: dict | None, now: float | None = None, install: dict | None = None) -> dict:
+    """Turn the agent's state file (or its absence) into a reportable state.
+
+    The installer's own file explains the gap before the agent first writes
+    its state: an install in flight is ``installing``, a failed one is a
+    ``setup_error`` carrying the installer's message."""
     if state is None:
+        if install and install.get("phase") == "failed":
+            return {"state": "setup_error", "error": str(install.get("error") or "install failed")}
+        if install and not install.get("done"):
+            return {"state": "installing", "phase": install.get("phase")}
         return {"state": "not_installed"}
     if not isinstance(state, dict) or not isinstance(state.get("state"), str) or not state["state"]:
         return {"state": "setup_error", "error": "agent state is not an object with a state"}
@@ -79,5 +97,5 @@ def obs_status(config: dict | None, host_override: str | None = None, now: float
         return {**out, "state": "unreachable", "error": str(exc)[:300]}
     if code != 0:
         return {**out, "state": "unreachable", "error": f"probe exit {code}: {stderr[:200]}"}
-    facts, agent_state = _parse_probe(stdout)
-    return {**out, **facts, **classify(agent_state, now)}
+    facts, agent_state, install = _parse_probe(stdout)
+    return {**out, **facts, **classify(agent_state, now, install)}

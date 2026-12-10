@@ -125,7 +125,7 @@ async def test_mcp_roundtrip(monkeypatch):
     assert init["result"]["serverInfo"]["name"] == "aw-obs-studio"
     assert await http_handler.handle_request({"method": "notifications/initialized"}) is None
     lst = await http_handler.handle_request({"id": 2, "method": "tools/list"})
-    assert [t["name"] for t in lst["result"]["tools"]] == ["obs_status"]
+    assert [t["name"] for t in lst["result"]["tools"]] == ["obs_status", "obs_install", "obs_bench", "obs_screenshot", "obs_set_office_key"]
     call = await http_handler.handle_request(
         {"id": 3, "method": "tools/call", "params": {"name": "obs_status", "arguments": {}}})
     assert json.loads(call["result"]["content"][0]["text"])["state"] == "host_offline"

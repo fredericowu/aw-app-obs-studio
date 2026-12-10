@@ -80,8 +80,10 @@ class ObsWs:
             "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n"
             "Sec-WebSocket-Protocol: obswebsocket.json\r\n\r\n" % (self.host, self.port, key)).encode())
         head = b""
-        while b"\r\n\r\n" not in head:
-            chunk = sock.recv(1024)
+        # Byte at a time: OBS sends its Hello frame right behind the headers,
+        # and a bulk recv would swallow it.
+        while not head.endswith(b"\r\n\r\n"):
+            chunk = sock.recv(1)
             if not chunk:
                 raise ObsWsError("handshake closed")
             head += chunk
