@@ -41,7 +41,11 @@ def _parse_probe(out: str) -> tuple[dict, dict | None]:
                 try:
                     state = json.loads(raw)
                 except ValueError:
-                    state = {"state": "setup_error", "error": "state.json is not valid JSON"}
+                    state = None
+                if not isinstance(state, dict) or not isinstance(state.get("state"), str) \
+                        or not state["state"]:
+                    state = {"state": "setup_error",
+                             "error": "state.json is not an object with a state"}
     return facts, state
 
 
@@ -49,12 +53,13 @@ def classify(state: dict | None, now: float | None = None) -> dict:
     """Turn the agent's state file (or its absence) into a reportable state."""
     if state is None:
         return {"state": "not_installed"}
+    if not isinstance(state, dict) or not isinstance(state.get("state"), str) or not state["state"]:
+        return {"state": "setup_error", "error": "agent state is not an object with a state"}
     now = time.time() if now is None else now
     updated = state.get("updated_at")
     if isinstance(updated, (int, float)) and now - updated > STALE_AFTER_S:
         return {"state": "stale", "age_s": int(now - updated), "agent_state": state.get("state")}
-    return {"state": state.get("state") or "installed",
-            **({"error": state["error"]} if state.get("error") else {})}
+    return {"state": state["state"], **({"error": state["error"]} if state.get("error") else {})}
 
 
 def obs_status(config: dict | None, host_override: str | None = None, now: float | None = None) -> dict:

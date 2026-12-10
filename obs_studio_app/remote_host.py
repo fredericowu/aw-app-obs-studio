@@ -143,34 +143,11 @@ def exec(command: str, timeout: int = 30, host_override: str | None = None) -> t
         raise RuntimeError(f"remote-host exec did not return a job_id: {started}")
     result = _call("POST", f"/exec/{job_id}/wait", body={"timeout_s": timeout},
                    timeout=timeout + 10.0, host_override=host_override)
-    return (result.get("stdout") or "", result.get("stderr") or "",
-            int(result.get("exit_code") or 0))
-
-
-_HOME_CACHE: dict[str, str] = {}
-
-
-def home(host_override: str | None = None) -> str:
-    """The linked host's real home dir, resolved once per host and cached."""
-    _base, _ws, _token, host_id = _cfg(host_override)
-    if host_id not in _HOME_CACHE:
-        out, _err, code = exec("echo $HOME", timeout=20, host_override=host_override)
-        _HOME_CACHE[host_id] = out.strip() if code == 0 and out.strip() else ""
-    return _HOME_CACHE[host_id]
-
-
-def expanduser(path: str, host_override: str | None = None) -> str:
-    """Resolve a leading ``~`` against the REMOTE host's home.
-
-    Needed because every path handed to simctl/AXe goes through
-    ``shlex.quote``, and a shell does not expand ``~`` inside quotes —
-    Python's own ``os.path.expanduser`` is no use either, since it would
-    resolve against THIS workspace container's home, not the Mac's.
-    """
-    if not path.startswith("~"):
-        return path
-    resolved = home(host_override)
-    return (resolved + path[1:]) if resolved else path
+    exit_code = result.get("exit_code")
+    if exit_code is None:
+        raise HostCommandFailed(
+            f"host job {job_id} returned no exit code (status: {result.get('status')})")
+    return (result.get("stdout") or "", result.get("stderr") or "", int(exit_code))
 
 
 def upload(local_path: str, remote_path: str, timeout: float = 300.0,

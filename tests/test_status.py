@@ -85,7 +85,32 @@ def test_bad_state_file_is_setup_error(monkeypatch):
 
 def test_state_error_is_carried():
     assert status.classify({"state": "setup_error", "error": "x"})["error"] == "x"
-    assert status.classify({})["state"] == "installed"
+    for bad in ({}, [], {"state": ""}, {"state": 3}):
+        assert status.classify(bad)["state"] == "setup_error"
+
+
+def test_non_object_state_file_is_setup_error(monkeypatch):
+    fake_exec(monkeypatch, out="STATE=[]\n")
+    assert status.obs_status({})["state"] == "setup_error"
+    fake_exec(monkeypatch, out="STATE={}\n")
+    assert status.obs_status({})["state"] == "setup_error"
+
+
+def test_unfinished_snapshot_is_unreachable(monkeypatch):
+    import urllib.request
+
+    class Resp:
+        def __init__(self, d): self.d = d
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self): return self.d
+
+    def opener(req, timeout=0):
+        if req.full_url.endswith("/exec"):
+            return Resp(b'{"job_id": "j"}')
+        return Resp(b'{"status": "timeout", "stdout": "OS=1 ARCH=arm64\\n"}')
+    monkeypatch.setattr(urllib.request, "urlopen", opener)
+    assert status.obs_status({})["state"] == "unreachable"
 
 
 def test_settings_defaults():
