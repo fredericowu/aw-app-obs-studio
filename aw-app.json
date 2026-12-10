@@ -1,0 +1,44 @@
+{
+  "manifest_version": 1,
+  "id": "obs-studio",
+  "name": "OBS Studio Streamer",
+  "version": "0.1.0",
+  "description": "Run a smooth, GPU-rendered 1080p YouTube live stream from a linked Mac. Installs and supervises OBS Studio on the Mac, checks that the stream is really sending, and reports what is wrong when it is not.",
+  "icon": "radio",
+  "category": "Integrations",
+  "tier": "inprocess",
+  "publisher": "TekFlox",
+  "resource_estimate": { "cpu": "low", "memory": "low", "disk": "low" },
+  "runtime": {
+    "python": ">=3.11",
+    "entrypoint": "obs_studio_app.plugin:ObsStudioAppPlugin",
+    "pip_requires": []
+  },
+  "permissions": ["routes:register", "net:outbound", "watchdog:tasks", "fs:workspace-data"],
+  "contributes": {
+    "routes": [{ "prefix": "/api/apps/obs-studio" }],
+    "mcp": { "reload_on_save": false, "provides": ["obs_status"] }
+  },
+  "config_schema": {
+    "type": "object",
+    "properties": {
+      "remote_host_id": {
+        "type": "string",
+        "default": "",
+        "description": "Id of the linked Mac that runs OBS, from 'aw-workspace-cli remote-hosts hosts'. Empty until you set it."
+      }
+    },
+    "required": []
+  },
+  "dependencies": {
+    "apps": [
+      {
+        "id": "mcp-gateway",
+        "version": ">=0.1.0",
+        "required": true,
+        "reason": "Contributes an mcp.json entry the gateway discovers; without it no agent can reach the tools."
+      }
+    ]
+  },
+  "migrations": {}
+}
