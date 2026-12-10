@@ -10,6 +10,7 @@ import base64
 import json
 import os
 import secrets
+import shutil
 import signal
 import subprocess
 import sys
@@ -127,29 +128,21 @@ def write_obs_config():
                 {"bitrate": cfg["bitrate"], "rate_control": "CBR", "keyint_sec": 2,
                  "profile": "high", "bframes": False})
     os.makedirs(os.path.join(OBS_SUPPORT, "basic", "scenes"), exist_ok=True)
-    glob = os.path.join(OBS_SUPPORT, "global.ini")
-    with open(glob, "w") as f:
-        f.write(
-            "[General]\nFirstRun=true\nConfirmOnExit=false\nEnableAutoUpdates=false\n"
-            "Pre19Defaults=false\nPre21Defaults=false\nPre23Defaults=false\nPre24.1Defaults=false\n\n"
+    body = (
+            "[General]\nFirstRun=true\nMacOSPermissionsDialogLastShown=99\nConfirmOnExit=false\n"
+            "EnableAutoUpdates=false\nPre19Defaults=false\nPre21Defaults=false\nPre23Defaults=false\nPre24.1Defaults=false\n\n"
             "[Basic]\nProfile=aw\nProfileDir=aw\nSceneCollection=aw\nSceneCollectionFile=aw\n\n"
             "[BasicWindow]\nWarnBeforeStartingStream=false\nWarnBeforeStoppingStream=false\n"
             "WarnBeforeStoppingRecord=false\nSysTrayEnabled=false\n")
+    for name in ("global.ini", "user.ini"):
+        with open(os.path.join(OBS_SUPPORT, name), "w") as f:
+            f.write(body)
 
 
 def clear_crash_sentinel():
     """After kill -9 OBS offers safe mode on next start. It keys that on a
     sentinel file; removing it is what makes a start-after-kill dialog-free."""
-    for name in (".sentinel", "safe_mode"):
-        path = os.path.join(OBS_SUPPORT, name)
-        try:
-            if os.path.isdir(path):
-                for f in os.listdir(path):
-                    os.remove(os.path.join(path, f))
-            else:
-                os.remove(path)
-        except OSError:
-            pass
+    shutil.rmtree(os.path.join(OBS_SUPPORT, ".sentinel"), ignore_errors=True)
 
 
 # ------------------------------------------------------------------ OBS life
