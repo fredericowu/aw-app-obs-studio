@@ -225,6 +225,22 @@ def ensure_scene(ws):
     ws.request("SetCurrentProgramScene", {"sceneName": SCENE})
 
 
+def bring_up():
+    """Start OBS if needed, wait for the websocket, make sure the scene exists."""
+    if RUN.get("bringing_up"):
+        return
+    RUN["bringing_up"] = True
+    try:
+        start_obs()
+        ensure_scene(connect_ws())
+        RUN["last_error"] = ""
+    except Exception as e:  # noqa: BLE001
+        RUN["last_error"] = str(e)[:300]
+        log("bring_up failed: %s" % e)
+    finally:
+        RUN["bringing_up"] = False
+
+
 def ws_or_none():
     ws = RUN["ws"]
     if ws is None and obs_running():
@@ -278,6 +294,7 @@ def run_bench(seconds):
         start_obs()
         ws = connect_ws()
         ensure_scene(ws)
+        RUN["last_error"] = ""
         ws.request("SetRecordDirectory", {"recordDirectory": p("bench")})
         time.sleep(8)  # let the browser source load and the page settle
         ws.request("StartRecord")
@@ -380,7 +397,7 @@ def supervisor():
                     if RUN["proc"] is not None:
                         RUN["restarts"] += 1
                         log("OBS died (rc=%s), restarting" % RUN["proc"].poll())
-                    start_obs()
+                    threading.Thread(target=bring_up, daemon=True).start()
             if time.time() - last_state >= STATE_EVERY_S:
                 atomic_json(p("state.json"), current_state())
                 last_state = time.time()
@@ -431,7 +448,7 @@ class Control(BaseHTTPRequestHandler):
         try:
             if self.path == "/obs/start":
                 RUN["desired"] = "running"
-                threading.Thread(target=start_obs, daemon=True).start()
+                threading.Thread(target=bring_up, daemon=True).start()
                 return self._reply(202, {"ok": True})
             if self.path == "/obs/stop":
                 RUN["desired"] = "stopped"
