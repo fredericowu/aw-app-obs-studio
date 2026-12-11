@@ -6,7 +6,7 @@ import logging
 
 from fastapi.concurrency import run_in_threadpool
 
-from .. import host, remote_host
+from .. import host, registry, remote_host, secrets_client
 from . import tools
 
 log = logging.getLogger("aw_apps.obs-studio")
@@ -22,6 +22,8 @@ _KNOWN_ERRORS = (
     remote_host.HostNotFound,
     remote_host.HostCommandFailed,
     host.AgentError,
+    registry.RegistryError,
+    secrets_client.SecretError,
 )
 
 

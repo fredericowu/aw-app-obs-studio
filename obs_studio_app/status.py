@@ -98,4 +98,35 @@ def obs_status(config: dict | None, host_override: str | None = None, now: float
     if code != 0:
         return {**out, "state": "unreachable", "error": f"probe exit {code}: {stderr[:200]}"}
     facts, agent_state, install = _parse_probe(stdout)
-    return {**out, **facts, **classify(agent_state, now, install)}
+    result = {**out, **facts, **classify(agent_state, now, install)}
+    if result["state"] not in ("stale", "not_installed", "installing", "setup_error") \
+            and isinstance((agent_state or {}).get("streams"), dict):
+        result["agent_streams"] = agent_state["streams"]
+    return result
+
+
+def with_streams(out: dict, registered: dict) -> dict:
+    """Merge the app's registry with what the agent reports, one entry per
+    stream. A stream known to only one side is reported as such, never as
+    healthy; with no agent data the per-stream state is ``unknown``."""
+    host_side = out.get("agent_streams")
+    merged: dict = {}
+    for sid, spec in sorted(registered.items()):
+        entry = {"slot": spec.get("slot"), "registered": True}
+        if host_side is None:
+            entry.update(state="unknown", error=f"host state is {out.get('state')}")
+        elif sid not in host_side:
+            entry.update(state="missing_on_host",
+                         error="registered here but the Mac has no such stream: re-run obs_stream_add")
+        else:
+            h = host_side[sid]
+            entry.update(state=h.get("state", "unknown"), obs=h.get("obs"), page_key=h.get("page_key"),
+                         ports=h.get("ports"), page=h.get("page"))
+            if h.get("error"):
+                entry["error"] = h["error"]
+        merged[sid] = entry
+    for sid, h in sorted((host_side or {}).items()):
+        if sid not in registered:
+            merged[sid] = {"slot": h.get("slot"), "registered": False, "state": "not_in_registry",
+                           "error": "the Mac runs this stream but the app does not know it"}
+    return {**{k: v for k, v in out.items() if k != "agent_streams"}, "streams": merged}

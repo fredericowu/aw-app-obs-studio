@@ -135,14 +135,20 @@ class Stream:
         """Bind the shell and relay on 127.0.0.1. A bind failure is this
         stream's setup_error, naming the port, not a crash of the agent."""
         base, path = split_page_url(self.cfg["page_url"])
-        try:
-            relay_srv = relay.make_relay(self.stats, base, self.page_key, self.ports["relay"])
-            shell_srv = relay.make_shell(
-                self.stats, "http://127.0.0.1:%d%s" % (self.ports["relay"], path), self.ports["shell"])
-        except OSError as e:
-            self.last_error = "cannot bind a loopback port for slot %d: %s" % (self.slot, e)
-            self.log("stream %s: %s" % (self.id, self.last_error))
-            return False
+        made = []
+        for what, build in (("relay", lambda: relay.make_relay(self.stats, base, self.page_key, self.ports["relay"])),
+                            ("shell", lambda: relay.make_shell(
+                                self.stats, "http://127.0.0.1:%d%s" % (self.ports["relay"], path), self.ports["shell"]))):
+            try:
+                made.append(build())
+            except OSError as e:
+                for srv in made:
+                    srv.server_close()
+                self.last_error = "cannot bind %s port %s on 127.0.0.1 for slot %d: %s" % (
+                    what, self.ports[what], self.slot, e)
+                self.log("stream %s: %s" % (self.id, self.last_error))
+                return False
+        relay_srv, shell_srv = made
         self.servers = [relay_srv, shell_srv]
         for srv in self.servers:
             threading.Thread(target=srv.serve_forever, daemon=True).start()

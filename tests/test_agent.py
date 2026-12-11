@@ -6,6 +6,7 @@ import os
 import socket
 import sys
 import threading
+import time
 import urllib.request
 import pathlib
 
@@ -13,6 +14,7 @@ import pytest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "obs_studio_app" / "agent"))
 import agent  # noqa: E402
+import streams  # noqa: E402
 import obs_ws  # noqa: E402
 import relay  # noqa: E402
 
@@ -173,52 +175,14 @@ def test_ps_cpu_time_parses(text, secs):
     assert agent._cpu_seconds(text) == secs
 
 
-def test_process_tree_sums_descendants(monkeypatch):
-    import subprocess
-
-    class R:
-        stdout = "10 1 0:10.00\n11 10 0:05.00\n12 11 0:01.00\n13 1 9:00.00\n"
-    monkeypatch.setattr(subprocess, "run", lambda *a, **k: R)
-    assert agent.process_tree_cpu(10) == (16.0, 3)
 
 
-def test_obs_config_is_dialog_free_and_loopback_auth(tmp_path, monkeypatch):
-    monkeypatch.setattr(agent, "ROOT", str(tmp_path / "root"))
-    monkeypatch.setattr(agent, "OBS_SUPPORT", str(tmp_path / "support"))
-    agent.write_obs_config()
-    for name in ("global.ini", "user.ini"):
-        text = (tmp_path / "support" / name).read_text()
-        assert "MacOSPermissionsDialogLastShown=99" in text and "FirstRun=true" in text
-    cfg = json.loads((tmp_path / "support" / "plugin_config" / "obs-websocket" / "config.json").read_text())
-    assert cfg["auth_required"] is True and cfg["server_port"] == 4455 and cfg["server_password"]
-    basic = (tmp_path / "support" / "basic" / "profiles" / "aw" / "basic.ini").read_text()
-    assert "com.apple.videotoolbox.videoencoder.ave.avc" in basic and "FPSCommon=30" in basic
-    enc = json.loads((tmp_path / "support" / "basic" / "profiles" / "aw" / "streamEncoder.json").read_text())
-    assert enc["bitrate"] == 6000 and enc["rate_control"] == "CBR"
 
 
-def test_secret_files_are_private(tmp_path, monkeypatch):
-    monkeypatch.setattr(agent, "ROOT", str(tmp_path))
-    agent.write_private(str(tmp_path / "secrets" / "k"), "v")
-    assert oct((tmp_path / "secrets" / "k").stat().st_mode & 0o777) == "0o600"
-    assert oct((tmp_path / "secrets").stat().st_mode & 0o777) == "0o700"
 
 
-def test_crash_sentinel_is_removed(tmp_path, monkeypatch):
-    monkeypatch.setattr(agent, "OBS_SUPPORT", str(tmp_path))
-    (tmp_path / ".sentinel").mkdir()
-    (tmp_path / ".sentinel" / "f").write_text("x")
-    agent.clear_crash_sentinel()
-    assert not (tmp_path / ".sentinel").exists()
 
 
-def test_bench_slot_is_reserved_atomically(monkeypatch):
-    monkeypatch.setitem(agent.RUN, "bench", None)
-    first = agent.reserve_bench(10)
-    assert first and first["state"] == "running"
-    assert agent.reserve_bench(10) is None
-    first["state"] = "done"
-    assert agent.reserve_bench(10) is not None
 
 
 def test_stats_reset_drops_old_telemetry():
@@ -230,17 +194,6 @@ def test_stats_reset_drops_old_telemetry():
     assert snap["page_reports"] == 0 and snap["renderer"] == "" and snap["last_error"] == ""
 
 
-def test_user_obs_config_is_backed_up_once(tmp_path, monkeypatch):
-    monkeypatch.setattr(agent, "ROOT", str(tmp_path / "root"))
-    monkeypatch.setattr(agent, "OBS_SUPPORT", str(tmp_path / "support"))
-    os.makedirs(agent.ROOT)
-    os.makedirs(agent.OBS_SUPPORT)
-    (tmp_path / "support" / "global.ini").write_text("[General]\nMine=1\n")
-    agent.write_obs_config()
-    agent.write_obs_config()
-    saved = tmp_path / "root" / "backup-user-obs" / "global.ini"
-    assert "Mine=1" in saved.read_text()
-    assert "Mine=1" not in (tmp_path / "support" / "global.ini").read_text()
 
 
 def test_relay_streams_event_responses_incrementally():
@@ -276,3 +229,293 @@ def test_relay_streams_event_responses_incrementally():
         got += c.recv(4096)
     gate.set()
     c.close()
+
+
+def _stream(tmp_path, sid="office", slot=0, **extra):
+    cfg = {"id": sid, "slot": slot, "page_url": "https://aw.example.test/api/apps/office/?source=live"}
+    cfg.update(extra)
+    return streams.Stream(str(tmp_path), "/x/OBS", cfg, lambda *_: None)
+
+
+def test_process_tree_sums_descendants():
+    table = ({10: (10.0, 2048), 11: (5.0, 1024), 12: (1.0, 1024), 13: (540.0, 1)},
+             {1: [10, 13], 10: [11], 11: [12]})
+    assert agent.tree_stats(table, 10) == (16.0, 4.0, 3)
+
+
+def test_slot_ports_keep_slot_zero_layout():
+    assert streams.slot_ports(0) == {"shell": 47811, "relay": 47812, "ws": 4455}
+    assert streams.slot_ports(1) == {"shell": 47821, "relay": 47822, "ws": 4456}
+
+
+@pytest.mark.parametrize("sid,ok", [("office", True), ("radio-2", True), ("a", False), ("Office", False),
+                                    ("1office", False), ("../x", False), ("a" * 25, False), ("", False), (None, False)])
+def test_stream_id_validation(sid, ok):
+    assert streams.valid_id(sid) is ok
+
+
+def test_each_stream_gets_its_own_private_obs_home(tmp_path):
+    a, b = _stream(tmp_path, "office", 0), _stream(tmp_path, "radio", 1, audio="page", bitrate_kbps=3000)
+    a.write_obs_config()
+    b.write_obs_config()
+    assert a.home != b.home and a.support.startswith(a.home) and b.support.startswith(b.home)
+    for st, port in ((a, 4455), (b, 4456)):
+        for name in ("global.ini", "user.ini"):
+            text = open(os.path.join(st.support, name)).read()
+            assert "MacOSPermissionsDialogLastShown=99" in text and "FirstRun=true" in text
+        cfg = json.load(open(os.path.join(st.support, "plugin_config", "obs-websocket", "config.json")))
+        assert cfg["auth_required"] is True and cfg["server_port"] == port and cfg["server_password"]
+    assert json.load(open(os.path.join(b.support, "basic", "profiles", "aw", "streamEncoder.json")))["bitrate"] == 3000
+    assert json.load(open(os.path.join(a.support, "basic", "profiles", "aw", "streamEncoder.json")))["bitrate"] == 6000
+    pa = json.load(open(os.path.join(a.support, "plugin_config", "obs-websocket", "config.json")))["server_password"]
+    pb = json.load(open(os.path.join(b.support, "plugin_config", "obs-websocket", "config.json")))["server_password"]
+    assert pa != pb  # no shared websocket password between streams
+    basic = open(os.path.join(a.support, "basic", "profiles", "aw", "basic.ini")).read()
+    assert "com.apple.videotoolbox.videoencoder.ave.avc" in basic and "FPSCommon=30" in basic
+
+
+def test_secret_files_are_private(tmp_path):
+    st = _stream(tmp_path)
+    st.ws_password()
+    assert oct(os.stat(st.p("secrets", "ws.pass")).st_mode & 0o777) == "0o600"
+    assert oct(os.stat(st.p("secrets")).st_mode & 0o777) == "0o700"
+
+
+def test_crash_sentinel_is_removed_per_stream(tmp_path):
+    a, b = _stream(tmp_path, "office", 0), _stream(tmp_path, "radio", 1)
+    for st in (a, b):
+        os.makedirs(os.path.join(st.support, ".sentinel"))
+    a.clear_crash_sentinel()
+    assert not os.path.exists(os.path.join(a.support, ".sentinel"))
+    assert os.path.exists(os.path.join(b.support, ".sentinel"))  # another stream's crash state is not ours
+
+
+def test_obs_is_launched_with_its_own_home_port_and_no_secret_on_argv(tmp_path, monkeypatch):
+    st = _stream(tmp_path, "radio", 1)
+    st.bound = True
+    monkeypatch.setattr(os, "access", lambda *a, **k: True)
+    seen = {}
+
+    class P:
+        pid = 4242
+
+        def poll(self):
+            return None
+    monkeypatch.setattr(streams.subprocess, "Popen", lambda argv, **kw: seen.update(argv=argv, env=kw["env"]) or P())
+    st.start_obs()
+    assert seen["env"]["CFFIXED_USER_HOME"] == st.home
+    assert "--multi" in seen["argv"] and seen["argv"][seen["argv"].index("--websocket_port") + 1] == "4456"
+    assert not any(st.ws_password() in a for a in seen["argv"])
+    assert open(st.p("obs.pid")).read() == "4242"
+
+
+def test_agent_adopts_a_running_obs_by_pid_and_port(tmp_path, monkeypatch):
+    st = _stream(tmp_path, "office", 0)
+    os.makedirs(st.dir)
+    open(st.p("obs.pid"), "w").write("777")
+    monkeypatch.setattr(streams, "pid_is_obs", lambda pid, port, obs: pid == 777 and port == 4455)
+    assert st.adopt() is True and st.alive() and st.pid == 777 and st.desired == "running"
+    other = _stream(tmp_path, "radio", 1)
+    os.makedirs(other.dir)
+    open(other.p("obs.pid"), "w").write("777")
+    assert other.adopt() is False  # same pid but another stream's port is not ours
+
+
+def test_pid_is_obs_matches_the_command_line_not_the_name(monkeypatch):
+    class R:
+        stdout = "/h/OBS.app/Contents/MacOS/OBS --multi --websocket_port 4456 --scene Page\n"
+    monkeypatch.setattr(streams.subprocess, "run", lambda *a, **k: R)
+    assert streams.pid_is_obs(5, 4456, "/h/OBS.app/Contents/MacOS/OBS") is True
+    assert streams.pid_is_obs(5, 4455, "/h/OBS.app/Contents/MacOS/OBS") is False
+    assert streams.pid_is_obs(0, 4456, "/h/OBS.app/Contents/MacOS/OBS") is False
+
+
+def test_shell_and_relay_bind_loopback_only_and_a_taken_port_is_a_setup_error(tmp_path):
+    blocker = socket.socket()
+    blocker.bind(("127.0.0.1", 0))
+    blocker.listen(1)
+    st = _stream(tmp_path)
+    st.ports = {"shell": 0, "relay": blocker.getsockname()[1], "ws": 4455}
+    assert st.start_servers() is False and st.state() == "setup_error"
+    assert str(blocker.getsockname()[1]) in st.last_error and "slot 0" in st.last_error and "relay" in st.last_error
+    ok = _stream(tmp_path, "radio", 1)
+    ok.ports = {"shell": 0, "relay": 0, "ws": 4456}
+    assert ok.start_servers() is True
+    assert all(s.server_address[0] == "127.0.0.1" for s in ok.servers)
+    ok.stop_servers()
+    blocker.close()
+
+
+def test_page_url_splits_into_upstream_and_path():
+    assert streams.split_page_url("https://h.test/a/b?x=1") == ("https://h.test", "/a/b?x=1")
+    with pytest.raises(ValueError):
+        streams.split_page_url("file:///etc/passwd")
+
+
+@pytest.fixture
+def host_agent(tmp_path, monkeypatch):
+    monkeypatch.setattr(agent, "ROOT", str(tmp_path))
+    monkeypatch.setattr(streams, "MAX_SLOTS", 8)
+    monkeypatch.setattr(agent, "STREAMS", {})
+    return agent
+
+
+def test_registry_rejects_slot_clash_and_bad_input(host_agent):
+    base = {"id": "office", "page_url": "https://h.test/p", "slot": 0}
+    assert host_agent.validate_cfg(base)["slot"] == 0
+    for bad in ({**base, "id": "../x"}, {**base, "page_url": "ftp://h"}, {**base, "slot": 9},
+                {**base, "slot": True}, {**base, "fps": -1}):
+        with pytest.raises(ValueError):
+            host_agent.validate_cfg(bad)
+    host_agent.STREAMS["office"] = types_ns(id="office", slot=0)
+    with pytest.raises(ValueError, match="slot 0 is already used"):
+        host_agent.validate_cfg({**base, "id": "radio"})
+
+
+def types_ns(**kw):
+    import types
+    return types.SimpleNamespace(**kw)
+
+
+def test_add_load_and_remove_a_stream_on_disk(host_agent, tmp_path):
+    cfg = {"id": "office", "page_url": "https://h.test/p", "slot": 0}
+    cfg = host_agent.validate_cfg(cfg)
+    host_agent.save_stream(cfg)
+    assert oct(os.stat(tmp_path / "streams" / "office").st_mode & 0o777) == "0o700"
+    s = host_agent.new_stream(cfg)
+    s.ports = {"shell": 0, "relay": 0, "ws": 4455}
+    host_agent.STREAMS["office"] = s
+    s.start_servers()
+    host_agent.remove_stream("office")
+    assert not (tmp_path / "streams" / "office").exists() and "office" not in host_agent.STREAMS
+    with pytest.raises(KeyError):
+        host_agent.remove_stream("office")
+
+
+def test_a_running_stream_cannot_be_removed(host_agent, tmp_path):
+    s = _stream(tmp_path)
+    s.proc = types_ns(poll=lambda: None)
+    host_agent.STREAMS["office"] = s
+    with pytest.raises(ValueError, match="running"):
+        host_agent.remove_stream("office")
+
+
+def test_bench_slot_is_reserved_atomically_host_wide(monkeypatch):
+    monkeypatch.setitem(agent.HOST, "bench", None)
+    first = agent.reserve_bench(["office", "radio"], 10)
+    assert first and first["state"] == "running" and first["streams"] == ["office", "radio"]
+    assert agent.reserve_bench(["office"], 10) is None
+    first["state"] = "done"
+    assert agent.reserve_bench(["office"], 10) is not None
+
+
+def test_bench_refuses_more_streams_than_max_streams(host_agent, tmp_path, monkeypatch):
+    for i, sid in enumerate(("a1", "b2", "c3")):
+        st = _stream(tmp_path, sid, i)
+        open(os.makedirs(st.p("secrets"), exist_ok=True) or st.p("secrets", "page.key"), "w").write("k")
+        host_agent.STREAMS[sid] = st
+    monkeypatch.setattr(host_agent, "settings", lambda: {"max_streams": 2})
+    bench = {"state": "running", "samples": []}
+    host_agent.run_bench(["a1", "b2", "c3"], 10, bench)
+    assert bench["state"] == "failed" and "max_streams" in bench["error"]
+
+
+def test_bench_without_a_page_key_fails_plainly(host_agent, tmp_path):
+    host_agent.STREAMS["office"] = _stream(tmp_path)
+    bench = {"state": "running", "samples": []}
+    host_agent.run_bench(["office"], 10, bench)
+    assert bench["state"] == "failed" and "no page key" in bench["error"]
+
+
+def test_path_split_and_state_aggregation(host_agent, tmp_path, monkeypatch):
+    assert agent.split_path("/streams/office/obs/start") == ("office", "/obs/start")
+    assert agent.split_path("/streams/office") == ("office", "/")
+    assert agent.split_path("/state") == (None, "/state")
+    monkeypatch.setattr(agent, "OBS_BIN", "/nonexistent/OBS")
+    assert agent.current_state()["state"] == "not_installed"
+    monkeypatch.setattr(agent, "OBS_BIN", sys.executable)
+    st = _stream(tmp_path)
+    st.bound = True
+    host_agent.STREAMS["office"] = st
+    snap = agent.current_state()
+    assert snap["state"] == "stopped" and snap["streams"]["office"]["slot"] == 0 and snap["agent_version"] == agent.AGENT_VERSION
+    st.proc = types_ns(poll=lambda: None)
+    assert agent.current_state()["state"] == "running"
+
+
+def test_control_api_round_trip(host_agent, tmp_path, monkeypatch):
+    monkeypatch.setattr(agent, "control_token", lambda: "tok")
+    srv = agent.ThreadingHTTPServer(("127.0.0.1", 0), agent.Control)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+
+    def call(method, path, body=None, token="tok"):
+        req = urllib.request.Request(base + path, method=method, data=json.dumps(body or {}).encode(),
+                                     headers={"X-Aw-Token": token})
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+    assert call("GET", "/state", token="bad")[0] == 401
+    assert call("PUT", "/streams/Bad", {"page_url": "https://h.test/p", "slot": 0})[0] == 400
+    assert call("PUT", "/streams/office", {"page_url": "nope", "slot": 0})[0] == 400
+    assert call("GET", "/streams/ghost/state")[0] == 404
+    assert call("POST", "/settings", {"max_streams": 99})[0] == 400
+    monkeypatch.setattr(streams, "slot_ports", lambda k: {"shell": 0, "relay": 0, "ws": 4455 + k})
+    code, out = call("PUT", "/streams/office", {"page_url": "https://h.test/p", "slot": 0})
+    assert code == 200 and out["stream"]["state"] == "stopped"
+    assert call("PUT", "/streams/radio", {"page_url": "https://h.test/q", "slot": 0})[0] == 400  # slot clash
+    code, listing = call("GET", "/streams")
+    assert list(listing["streams"]) == ["office"]
+    assert call("POST", "/streams/office/bench/start", {"seconds": 10, "with": ["ghost"]})[0] == 404
+    assert call("DELETE", "/streams/office")[0] == 200 and call("GET", "/streams")[1]["streams"] == {}
+    host_agent.STREAMS.clear()
+
+
+def test_a_second_obs_waits_until_the_first_page_has_rendered(host_agent, monkeypatch):
+    """The Mac showed a second OBS started 2 s after the first never loaded its
+    page; bring-ups are therefore serialised until the first page reports."""
+    order = []
+
+    class Fake:
+        def __init__(self, sid):
+            self.id, self.ws, self.last_error = sid, object(), ""
+            self.bring_lock = threading.Lock()
+            self.stats = relay.Stats()
+            self.up = False
+
+        def alive(self):
+            return self.up
+
+        def start_obs(self):
+            order.append("start " + self.id)
+            self.up = True
+
+        def connect_ws(self):
+            return self.ws
+
+        def ensure_scene(self, ws):
+            order.append("scene " + self.id)
+    a, b = Fake("a"), Fake("b")
+    monkeypatch.setattr(host_agent, "settings", lambda: {"max_streams": 2})
+    monkeypatch.setattr(host_agent, "PAGE_WAIT_S", 5)
+    ta = threading.Thread(target=host_agent.bring_up, args=(a,))
+    tb = threading.Thread(target=host_agent.bring_up, args=(b,))
+    ta.start()
+    deadline = time.time() + 3
+    while "scene a" not in order and time.time() < deadline:
+        time.sleep(0.05)
+    tb.start()
+    time.sleep(0.6)
+    assert order == ["start a", "scene a"]  # b is held back while a's page has not reported
+    a.stats.record_report(30, "gpu", 0)
+    ta.join(5)
+    tb.join(5)
+    assert order[2:] == ["start b", "scene b"]
+
+
+def test_page_that_never_reports_is_named_not_swallowed(host_agent):
+    class Fake:
+        stats = relay.Stats()
+    assert host_agent.wait_for_page(Fake, timeout=0.2) is False

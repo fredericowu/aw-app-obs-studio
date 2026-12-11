@@ -1,11 +1,13 @@
 """Backend sub-app mounted at ``/api/apps/obs-studio`` behind IdentityGuard."""
 from __future__ import annotations
 
+import json
+
 from fastapi import Body, FastAPI, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
-from . import host, mcp_config, remote_host, status
+from . import host, mcp_config, registry, remote_host, secrets_client, status
 from .mcp import tools
 
 
@@ -13,9 +15,9 @@ def build_routes(ctx=None) -> FastAPI:
     app = FastAPI(title="obs-studio")
 
     @app.get("/status")
-    async def get_status(remote_host_id: str = "") -> dict:
-        return await run_in_threadpool(
-            status.obs_status, tools.current_config(), remote_host_id or None)
+    async def get_status(remote_host_id: str = "", stream: str = ""):
+        return await run_in_threadpool(_tool, "obs_status", {
+            "remote_host_id": remote_host_id, "stream": stream}, True)
 
     def _guard(fn, *args):
         try:
@@ -28,18 +30,51 @@ def build_routes(ctx=None) -> FastAPI:
     async def post_install(remote_host_id: str = ""):
         return await run_in_threadpool(_guard, host.install, remote_host_id or None)
 
-    @app.post("/bench")
-    async def post_bench(seconds: int = 120, remote_host_id: str = ""):
-        return await run_in_threadpool(_guard, host.bench_start, seconds, remote_host_id or None)
+    def _tool(name: str, args: dict, flat: bool = False):
+        """Run an MCP tool body and shape its error like the other routes."""
+        try:
+            data = json.loads(tools.HANDLERS[name](args))
+            return data if flat else {"ok": True, "result": data}
+        except (remote_host.NotConfigured, remote_host.HostOffline, remote_host.HostNotFound,
+                remote_host.HostCommandFailed, host.AgentError, registry.RegistryError,
+                secrets_client.SecretError) as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
+
+    @app.get("/streams")
+    async def get_streams(remote_host_id: str = ""):
+        return await run_in_threadpool(_tool, "obs_stream_list", {"remote_host_id": remote_host_id})
+
+    @app.post("/streams")
+    async def post_stream(spec: dict = Body(...)):
+        return await run_in_threadpool(_tool, "obs_stream_add", spec)
+
+    @app.delete("/streams/{stream}")
+    async def delete_stream(stream: str, remote_host_id: str = ""):
+        return await run_in_threadpool(
+            _tool, "obs_stream_remove", {"stream": stream, "remote_host_id": remote_host_id})
+
+    @app.post("/streams/{stream}/sync-secrets")
+    async def post_sync(stream: str, remote_host_id: str = ""):
+        return await run_in_threadpool(
+            _tool, "obs_stream_sync_secrets", {"stream": stream, "remote_host_id": remote_host_id})
+
+    @app.post("/streams/{stream}/bench")
+    async def post_bench(stream: str, seconds: int = 120, with_streams: str = "",
+                         remote_host_id: str = ""):
+        extra = [i for i in with_streams.split(",") if i]
+        return await run_in_threadpool(_tool, "obs_bench", {
+            "stream": stream, "seconds": seconds, "with_streams": extra,
+            "remote_host_id": remote_host_id})
 
     @app.get("/bench")
     async def get_bench(remote_host_id: str = ""):
-        return await run_in_threadpool(_guard, host.bench_result, remote_host_id or None)
-
-    @app.post("/screenshot")
-    async def post_screenshot(remote_host_id: str = ""):
         return await run_in_threadpool(
-            _guard, lambda h: host.screenshot(host_override=h), remote_host_id or None)
+            _tool, "obs_bench", {"action": "result", "remote_host_id": remote_host_id})
+
+    @app.post("/streams/{stream}/screenshot")
+    async def post_screenshot(stream: str, remote_host_id: str = ""):
+        return await run_in_threadpool(
+            _tool, "obs_screenshot", {"stream": stream, "remote_host_id": remote_host_id})
 
     @app.get("/mcp.json")
     async def mcp_json() -> dict:

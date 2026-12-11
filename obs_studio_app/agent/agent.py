@@ -29,6 +29,7 @@ OBS_SUPPORT = os.path.expanduser("~/Library/Application Support/obs-studio")
 CONTROL_PORT = 47810
 STATE_EVERY_S = 10
 DEFAULT_MAX_STREAMS = 2
+PAGE_WAIT_S = 45
 
 LOCK = threading.RLock()
 BRINGUP = threading.Lock()   # one OBS bring-up at a time, host-wide
@@ -162,6 +163,15 @@ def running_count():
 
 
 # ------------------------------------------------------------------ OBS life
+def wait_for_page(s, timeout=None):
+    end = time.time() + (PAGE_WAIT_S if timeout is None else timeout)
+    while time.time() < end:
+        if s.stats.snapshot(window=PAGE_WAIT_S)["page_reports"] > 0:
+            return True
+        time.sleep(1)
+    return False
+
+
 def bring_up(s):
     """Start this stream's OBS (one bring-up at a time host-wide), wait for its
     websocket and make sure the scene exists. Idempotent and blocking: a second
@@ -173,7 +183,14 @@ def bring_up(s):
                     raise RuntimeError("max_streams (%d) reached" % settings()["max_streams"])
                 s.start_obs()
                 s.ensure_scene(s.ws if (s.ws is not None and s.alive()) else s.connect_ws())
-                s.last_error = ""
+                # Hold the host-wide lock until this page has actually rendered:
+                # a second OBS started while the first one's browser is still
+                # initialising comes up with a Browser Source that never loads
+                # (measured on the Mac mini; started 30 s apart both work).
+                if not wait_for_page(s):
+                    s.last_error = "the page did not report within %ds of OBS starting" % PAGE_WAIT_S
+                else:
+                    s.last_error = ""
         except Exception as e:  # noqa: BLE001
             s.last_error = str(e)[:300]
             log("stream %s: bring_up failed: %s" % (s.id, e))
