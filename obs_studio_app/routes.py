@@ -66,6 +66,23 @@ def build_routes(ctx=None) -> FastAPI:
             "stream": stream, "seconds": seconds, "with_streams": extra,
             "remote_host_id": remote_host_id})
 
+    @app.post("/streams/{stream}/start")
+    async def post_start(stream: str, takeover: bool = False, rtmp_server: str = "",
+                         remote_host_id: str = ""):
+        return await run_in_threadpool(_tool, "obs_start", {
+            "stream": stream, "takeover": takeover, "rtmp_server": rtmp_server,
+            "remote_host_id": remote_host_id})
+
+    @app.post("/streams/{stream}/stop")
+    async def post_stop(stream: str, remote_host_id: str = ""):
+        return await run_in_threadpool(
+            _tool, "obs_stop", {"stream": stream, "remote_host_id": remote_host_id})
+
+    @app.get("/streams/{stream}/verify")
+    async def get_verify(stream: str, remote_host_id: str = ""):
+        return await run_in_threadpool(
+            _tool, "obs_verify", {"stream": stream, "remote_host_id": remote_host_id})
+
     @app.get("/bench")
     async def get_bench(remote_host_id: str = ""):
         return await run_in_threadpool(

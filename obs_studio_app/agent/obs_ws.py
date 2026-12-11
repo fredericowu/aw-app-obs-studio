@@ -7,11 +7,18 @@ import os
 import socket
 import struct
 import threading
+import time
 import uuid
 
 
 class ObsWsError(RuntimeError):
     pass
+
+
+# obs-websocket event bit for InputVolumeMeters (a "high volume" event, so it is
+# never part of the default subscription: only audio streams ask for it).
+EVENT_INPUT_VOLUME_METERS = 1 << 16
+SILENCE_PEAK = 0.001   # about -60 dB; below this a meter reads as silence
 
 
 def auth_string(password, salt, challenge):
@@ -69,10 +76,13 @@ def read_frame(sock):
 
 
 class ObsWs:
-    def __init__(self, host="127.0.0.1", port=4455, password="", timeout=10.0):
+    def __init__(self, host="127.0.0.1", port=4455, password="", timeout=10.0, events=0):
         self.host, self.port, self.password, self.timeout = host, port, password, timeout
+        self.events = events
         self.sock = None
         self._lock = threading.Lock()
+        self.meter_seen_at = 0.0     # last InputVolumeMeters event of any level
+        self.audio_active_at = 0.0   # last one whose peak was above silence
 
     def connect(self):
         sock = socket.create_connection((self.host, self.port), timeout=self.timeout)
@@ -95,6 +105,8 @@ class ObsWs:
         _, raw = read_frame(sock)
         hello = json.loads(raw)
         ident = {"rpcVersion": 1}
+        if self.events:
+            ident["eventSubscriptions"] = self.events
         auth = hello.get("d", {}).get("authentication")
         if auth:
             ident["authentication"] = auth_string(self.password, auth["salt"], auth["challenge"])
@@ -123,12 +135,28 @@ class ObsWs:
             if opcode != 0x1:
                 continue
             msg = json.loads(raw)
+            if msg.get("op") == 5:
+                self._on_event(msg.get("d") or {})
+                continue
             if msg.get("op") == 7 and msg["d"].get("requestId") == rid:
                 status = msg["d"].get("requestStatus", {})
                 if not status.get("result"):
                     raise ObsWsError("%s failed: %s %s" % (
                         request_type, status.get("code"), status.get("comment", "")))
                 return msg["d"].get("responseData") or {}
+
+    def _on_event(self, d):
+        """Events only arrive while a request is waiting for its reply, which is
+        enough: the watchdog polls every few seconds."""
+        if d.get("eventType") != "InputVolumeMeters":
+            return
+        now = time.time()
+        self.meter_seen_at = now
+        for inp in (d.get("eventData") or {}).get("inputs", []):
+            for chan in inp.get("inputLevelsMul", []):
+                if any(isinstance(v, (int, float)) and v > SILENCE_PEAK for v in chan):
+                    self.audio_active_at = now
+                    return
 
     def close(self):
         if self.sock:

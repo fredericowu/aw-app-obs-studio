@@ -3,7 +3,10 @@
 The value goes aw-secrets -> this process's memory -> a file upload to the
 Mac. Never an env var, never a log line, never a tool result. A gated read
 sends a human a Telegram prompt, so we LIST first (free, ungated) and only
-read when the secret exists and its gate is off.
+read when the secret exists and this app may read it unattended: either its
+gate is off, or this app's stable caller identity (``agent:obs-studio``) is on
+the secret's ``auto_approve_for`` allowlist. That narrower grant lets the
+operator keep the gate on for everyone else.
 """
 from __future__ import annotations
 
@@ -14,6 +17,8 @@ import urllib.request
 
 PREFIX = "/api/apps/secrets"
 TIMEOUT_S = 10.0
+CALLER_AGENT = "obs-studio"            # sent as the caller; the Secrets app normalises it to ...
+CALLER_IDENTITY = f"agent:{CALLER_AGENT}"   # ... the exact string an allowlist must name
 
 
 class SecretError(RuntimeError):
@@ -49,11 +54,19 @@ def fetch_secret(name: str, reason: str) -> str:
     entry = next((s for s in listing.get("secrets", []) if s.get("name") == name), None)
     if entry is None:
         raise SecretError(f"secret '{name}' does not exist: add it in Apps, Secrets")
-    if not entry.get("auto_approve"):
-        raise SecretError(f"secret '{name}' is approval-gated, so an unattended sync is impossible: "
-                          "turn its gate off in Apps, Secrets")
-    status, result = _call("POST", f"{PREFIX}/secrets/{name}/read", {"reason": reason})
+    allowed = {i.strip() for i in str(entry.get("auto_approve_for") or "").split(",") if i.strip()}
+    if not entry.get("auto_approve") and CALLER_IDENTITY not in allowed:
+        raise SecretError(
+            f"secret '{name}' needs a human approval for this app, so an unattended sync is impossible: "
+            f"either turn its gate off, or add '{CALLER_IDENTITY}' to its auto_approve_for allowlist "
+            "in Apps, Secrets (the narrower choice: nobody else is let through)")
+    status, result = _call("POST", f"{PREFIX}/secrets/{name}/read",
+                           {"reason": reason, "agent": CALLER_AGENT, "max_wait_s": 5})
     value = result.get("value") if status == 200 else None
     if not isinstance(value, str) or not value:
-        raise SecretError(f"could not read secret '{name}' (HTTP {status}): check its gate in Apps, Secrets")
+        pending = status == 200 and result.get("status") == "pending"
+        raise SecretError(
+            f"secret '{name}' is waiting for a human approval, not released unattended"
+            if pending else
+            f"could not read secret '{name}' (HTTP {status}): check its gate and allowlist in Apps, Secrets")
     return value

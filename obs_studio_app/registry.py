@@ -94,6 +94,12 @@ class Registry:
         entry: dict = {"id": sid, "page_url": page_url,
                        "audio": spec.get("audio") if spec.get("audio") in ("off", "page") else "off",
                        "autostart": bool(spec.get("autostart", False))}
+        server = spec.get("rtmp_server")
+        if server:
+            parts = urlsplit(str(server))
+            if parts.scheme not in ("rtmp", "rtmps") or not parts.hostname or parts.username or parts.query:
+                raise RegistryError("rtmp_server must be an rtmp:// or rtmps:// URL without credentials")
+            entry["rtmp_server"] = str(server)
         for key in ("page_key_secret", "stream_key_secret", "youtube_broadcast_id"):
             value = spec.get(key)
             if value:
@@ -113,6 +119,11 @@ class Registry:
             if len(streams) >= max_streams:
                 raise RegistryError(
                     f"max_streams is {max_streams}: raise it only with a passing concurrent bench")
+            name = entry.get("stream_key_secret")
+            for other_id, other in streams.items():
+                if name and other.get("stream_key_secret") == name:
+                    raise RegistryError(
+                        f"stream '{other_id}' already uses secret '{name}': one key, one encoder")
             used = {s.get("slot") for s in streams.values()}
             free = [k for k in range(MAX_SLOTS) if k not in used]
             if not free:

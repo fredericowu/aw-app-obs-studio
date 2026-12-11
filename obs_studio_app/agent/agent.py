@@ -9,6 +9,7 @@ listens on a non-loopback address.
 """
 import json
 import os
+import hashlib
 import secrets
 import shutil
 import signal
@@ -19,9 +20,11 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import obs_ws  # noqa: E402
 import streams as streams_mod  # noqa: E402
+import watchdog  # noqa: E402
 
-AGENT_VERSION = 2
+AGENT_VERSION = 3
 ROOT = os.path.expanduser("~/.aw-obs-studio")
 OBS_APP = os.path.join(ROOT, "OBS.app")
 OBS_BIN = os.path.join(OBS_APP, "Contents", "MacOS", "OBS")
@@ -119,7 +122,8 @@ def load_streams():
             log("stream dir %s skipped: %s" % (sid, e))
             continue
         s.start_servers()
-        s.adopt()
+        if s.adopt():
+            s.resume_if_streaming()
         STREAMS[sid] = s
 
 
@@ -198,6 +202,200 @@ def bring_up(s):
             log("stream %s: bring_up failed: %s" % (s.id, e))
 
 
+# ------------------------------------------------------------- stream session
+def key_fingerprint(key):
+    return hashlib.sha256(key.encode()).hexdigest()
+
+
+def same_key_elsewhere(s):
+    """Another stream whose delivered key equals this one's, or None. The keys
+    are compared on the Mac and never leave it: one key, one encoder."""
+    mine = s.key()
+    if not mine:
+        return None
+    fp = key_fingerprint(mine)
+    for o in STREAMS.values():
+        if o.id != s.id and o.has_key() and key_fingerprint(o.key()) == fp:
+            return o.id
+    return None
+
+
+def start_stream(s, body):
+    """Validate and begin streaming ``s``. Refusals are the stream's
+    setup_error and come back as ValueError (HTTP 400), never silently."""
+    with LOCK:
+        sess = s.read_session()
+        if sess is None:
+            s.refusal = "no stream key has been delivered to this stream (run obs_start so the app delivers it)"
+            raise ValueError(s.refusal)
+        server = body.get("server") or sess.get("server") or streams_mod.DEFAULT_SERVER
+        if not streams_mod.valid_server(server):
+            s.refusal = "ingest server must be an rtmp:// or rtmps:// URL without credentials"
+            raise ValueError(s.refusal)
+        takeover = bool(body.get("takeover"))
+        if not streams_mod.is_local_server(server) and not takeover:
+            s.refusal = ("refusing to send to a real ingest without takeover=true: another streamer may "
+                         "own this key and this app never stops it for you")
+            raise ValueError(s.refusal)
+        b = HOST["bench"] or {}
+        if b.get("state") == "running" and s.id in b.get("streams", []):
+            raise ValueError("stream %s is part of a running bench: wait for it to finish" % s.id)
+        clash = same_key_elsewhere(s)
+        if clash:
+            s.drop_session()
+            s.refusal = "this stream's key is the same as stream '%s': one key, one encoder" % clash
+            raise ValueError(s.refusal)
+        if not s.alive() and running_count() >= settings()["max_streams"]:
+            s.refusal = "max_streams (%d) reached" % settings()["max_streams"]
+            raise ValueError(s.refusal)
+        s.refusal, s.last_error = "", ""
+        s.reapply = True      # an explicit start re-applies the session to a running output
+        s.streaming, s.takeover, s.server = True, takeover, server
+        s.desired = "streaming"
+        s.wd.reset(time.time())
+        s.persist_desired()
+    threading.Thread(target=bring_up_and_stream, args=(s,), daemon=True).start()
+
+
+def stop_stream(s):
+    with LOCK:
+        s.streaming, s.takeover, s.refusal = False, False, ""
+        s.desired = "stopped"
+        s.persist_desired()
+    try:
+        s.stop_output()
+        time.sleep(1)
+    finally:      # a hung websocket must never leave OBS (and the broadcast) running
+        s.stop_obs()
+        s.live = None
+
+
+def bring_up_and_stream(s):
+    bring_up(s)
+    if s.streaming and s.alive() and s.ws is not None:
+        s.start_output()
+
+
+def key_check(s, nonce):
+    return {"present": s.has_key(), "mac": s.key_mac(nonce)}
+
+
+def verify(s, sample_s=3.0):
+    """Layers 1-3 of the four verification layers, each reported on its own.
+    Layer 4 (the YouTube watch page) is the app's job: the agent has no view of
+    it. Nothing is reported ok by default."""
+    now = time.time()
+    v = s.video()
+    out = {"stream": s.id, "state": s.state(),
+           "process": {"ok": s.alive(), "pid": s.pid, "restarts": s.wd.restarts,
+                       "uptime_s": int(now - s.started_at) if s.alive() else 0}}
+    ws_layer = {"ok": False, "error": ""}
+    try:
+        ws = s.ws_or_none()
+        if ws is None:
+            raise RuntimeError("obs-websocket is not reachable")
+        t0 = process_table()
+        a = ws.request("GetStreamStatus")
+        time.sleep(sample_s)
+        b = ws.request("GetStreamStatus")
+        stats = ws.request("GetStats")
+        t1 = process_table()
+        cpu0, _, _ = tree_stats(t0, s.pid)
+        cpu1, rss, nproc = tree_stats(t1, s.pid)
+        base = s.baseline or {}
+
+        def delta(k):
+            return stats.get(k, 0) - base.get(k, 0)
+        rt, ot = delta("renderTotalFrames"), delta("outputTotalFrames")
+        advancing = (b.get("outputBytes") or 0) > (a.get("outputBytes") or 0)
+        ws_layer.update({
+            "stream_active": bool(b.get("outputActive")), "reconnecting": bool(b.get("outputReconnecting")),
+            "bytes_advancing": advancing, "active_fps": stats.get("activeFps"),
+            "render_skipped_pct": _pct(delta("renderSkippedFrames"), rt),
+            "encoder_skipped_pct": _pct(delta("outputSkippedFrames"), ot),
+            "cpu_tree_pct": round((cpu1 - cpu0) / max(sample_s, 0.1) * 100, 1), "rss_mb": rss, "procs": nproc})
+        ws_layer["ok"] = bool(
+            ws_layer["stream_active"] and not ws_layer["reconnecting"] and advancing
+            and (stats.get("activeFps") or 0) >= v["fps"] - 0.5
+            and (ws_layer["render_skipped_pct"] or 0) < 1.0 and (ws_layer["encoder_skipped_pct"] or 0) < 0.5)
+    except Exception as e:  # noqa: BLE001 - reported, not swallowed
+        ws_layer["error"] = s.redact(e)[:200]
+    out["websocket"] = ws_layer
+    page = s.stats.snapshot(window=30)
+    renderer = page["renderer"] or ""
+    out["page"] = {"ok": bool(page["page_reports"] and "swiftshader" not in renderer.lower()
+                              and (page["page_fps"] or 0) >= v["fps"] - 1),
+                   "heartbeat_age_s": page["last_report_age_s"], "renderer": renderer,
+                   "page_fps": page["page_fps"], "shell_ping_age_s": page["shell_ping_age_s"],
+                   "covered": s.page_covered()}
+    out["audio"] = {"mode": s.cfg.get("audio", "off"), "silent": s.wd.silent}
+    out["ok"] = bool(out["process"]["ok"] and ws_layer["ok"] and out["page"]["ok"] and not s.wd.silent)
+    return out
+
+
+# ------------------------------------------------------------------- watchdog
+def observe(s, now):
+    """One look at a stream's OBS for the watchdog: a single websocket request
+    answers 'is the websocket alive' and the output state at once."""
+    o = {"alive": s.alive(), "ws_ok": False, "want_stream": s.streaming,
+         "since_start_s": now - s.started_at, "audio": s.cfg.get("audio") == "page"}
+    if not o["alive"]:
+        return o
+    ws = s.ws_or_none()
+    if ws is not None:
+        try:
+            st = ws.request("GetStreamStatus")
+            o.update(ws_ok=True, active=bool(st.get("outputActive")),
+                     reconnecting=bool(st.get("outputReconnecting")), bytes=st.get("outputBytes"))
+        except (obs_ws.ObsWsError, OSError, ValueError):
+            s.ws = None   # reconnect on the next tick
+    snap = s.stats.snapshot()
+    o["shell_age_s"] = snap["shell_ping_age_s"]
+    if o["audio"] and ws is not None:
+        o["audio_active_age_s"] = (now - ws.audio_active_at) if ws.audio_active_at else None
+    return o
+
+
+def act(s, actions, now):
+    for a in actions:
+        log("stream %s: watchdog %s" % (s.id, a))
+        try:
+            if a == watchdog.START_OUTPUT:
+                s.start_output()
+            elif a == watchdog.RESTART_OUTPUT:
+                s.stop_output()
+                time.sleep(2)
+                s.start_output()
+            elif a == watchdog.REFRESH_SOURCE:
+                s.refresh_source()
+            elif a == watchdog.RESTART_OBS:
+                s.stop_obs()          # by pid; the supervisor relaunches after the backoff
+                s.wd.note_restart(now)
+                s.live = None
+        except (obs_ws.ObsWsError, OSError, RuntimeError) as e:
+            s.set_error("watchdog %s failed: %s" % (a, e))
+
+
+def watch_stream(s):
+    """One watchdog tick for one stream, off the supervisor thread: a stuck
+    websocket must not hold up the other streams."""
+    if not s.watch_busy.acquire(blocking=False):
+        return
+    try:
+        now = time.time()
+        o = observe(s, now)
+        if o.get("ws_ok"):
+            s.live = {"at": now, "active": o["active"], "reconnecting": o["reconnecting"],
+                      "bytes": o["bytes"]}
+        act(s, s.wd.step(o, now), now)
+        if s.streaming and o.get("ws_ok") and o.get("active"):
+            s.wd.note_healthy(now)
+    except Exception as e:  # noqa: BLE001
+        log("stream %s: watch failed: %s" % (s.id, s.redact(e)))
+    finally:
+        s.watch_busy.release()
+
+
 # ---------------------------------------------------------------- process stats
 def _cpu_seconds(text):
     total = 0.0
@@ -257,10 +455,15 @@ def swapouts():
 
 # ---------------------------------------------------------------------- bench
 def reserve_bench(ids, seconds):
-    """Atomically claim the single host-wide bench slot; None when one runs."""
+    """Atomically claim the single host-wide bench slot; None when one runs.
+    Raises ValueError when a named stream is streaming: ownership of a stream's
+    OBS is decided under LOCK here and in start_stream, never in two places."""
     with LOCK:
         if (HOST["bench"] or {}).get("state") == "running":
             return None
+        for i in ids:
+            if getattr(STREAMS.get(i), "streaming", False):
+                raise ValueError("stream %s is streaming: a bench would take its OBS" % i)
         HOST["bench"] = {"state": "running", "streams": list(ids), "seconds": seconds,
                          "started_at": time.time(), "samples": []}
         return HOST["bench"]
@@ -426,7 +629,9 @@ def current_state():
         state = "installing" if inst.get("phase") not in (None, "installed", "failed") else "not_installed"
         if inst.get("phase") == "failed":
             state = "setup_error"
-    elif any(v["state"] == "running" for v in snaps.values()):
+    elif any(v["state"] == "sending" for v in snaps.values()):
+        state = "sending"
+    elif any(v["state"] in ("running", "covered", "retrying", "silent") for v in snaps.values()):
         state = "running"
     elif any(v["state"] == "starting" for v in snaps.values()):
         state = "starting"
@@ -444,17 +649,23 @@ def supervisor():
     last_state = 0.0
     while True:
         try:
+            now = time.time()
             for s in list(STREAMS.values()):
+                want = s.desired in ("running", "bench", "streaming")
                 with s.lock:
-                    if s.desired in ("running", "bench") and not s.alive() and s.bound \
-                            and not s.bring_lock.locked() and os.access(OBS_BIN, os.X_OK):
-                        if s.pid:
-                            s.restarts += 1
-                            log("stream %s: OBS died, restarting" % s.id)
-                        threading.Thread(target=bring_up, args=(s,), daemon=True).start()
-            if time.time() - last_state >= STATE_EVERY_S:
+                    if want and not s.alive() and s.bound and not s.bring_lock.locked() \
+                            and os.access(OBS_BIN, os.X_OK):
+                        if s.pid:     # it died on its own: count it, back off
+                            log("stream %s: OBS died" % s.id)
+                            s.proc, s.pid, s.live = None, 0, None
+                            s.wd.note_restart(now)
+                        if s.wd.may_restart(now):
+                            threading.Thread(target=bring_up_and_stream, args=(s,), daemon=True).start()
+                if want and s.alive() and s.bound and not s.bring_lock.locked():
+                    threading.Thread(target=watch_stream, args=(s,), daemon=True).start()
+            if now - last_state >= STATE_EVERY_S:
                 atomic_json(p("state.json"), current_state())
-                last_state = time.time()
+                last_state = now
         except Exception as e:  # noqa: BLE001
             log("supervisor: %s" % e)
         time.sleep(2)
@@ -508,13 +719,22 @@ class Control(BaseHTTPRequestHandler):
             return self._reply(200, dict(s.snapshot(), config=s.cfg))
         if method == "GET" and sub == "/state":
             return self._reply(200, s.snapshot())
+        if method == "POST" and sub == "/stream/start":
+            start_stream(s, body)
+            return self._reply(202, {"ok": True, "state": s.state()})
+        if method == "POST" and sub == "/stream/stop":
+            stop_stream(s)
+            return self._reply(200, {"ok": True})
+        if method == "GET" and sub == "/verify":
+            return self._reply(200, verify(s))
+        if method == "POST" and sub == "/key/check":
+            return self._reply(200, key_check(s, str(body.get("nonce") or "")))
         if method == "POST" and sub == "/obs/start":
-            s.desired = "running"
+            s.desired = "streaming" if s.streaming else "running"
             threading.Thread(target=bring_up, args=(s,), daemon=True).start()
             return self._reply(202, {"ok": True})
         if method == "POST" and sub == "/obs/stop":
-            s.desired = "stopped"
-            s.stop_obs()
+            stop_stream(s)
             return self._reply(200, {"ok": True})
         if method == "POST" and sub == "/screenshot":
             return self._reply(200, {"path": s.screenshot()})
@@ -526,7 +746,10 @@ class Control(BaseHTTPRequestHandler):
         for i in ids:
             get_stream(i)
         seconds = max(10, min(int(body.get("seconds", 120)), 600))
-        bench = reserve_bench(ids, seconds)
+        try:
+            bench = reserve_bench(ids, seconds)
+        except ValueError as e:
+            return self._reply(409, {"error": str(e)})
         if bench is None:
             return self._reply(409, {"error": "bench already running"})
         threading.Thread(target=run_bench, args=(ids, seconds, bench), daemon=True).start()

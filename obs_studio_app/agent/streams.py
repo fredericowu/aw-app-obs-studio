@@ -6,6 +6,8 @@ OBS resolves ``~/Library/Application Support/obs-studio`` through the home it
 is given, so each instance gets a private profile, scene, websocket config,
 browser cache, crash sentinel and (in 3b) stream key. Stdlib only, Python 3.9.
 """
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -18,12 +20,18 @@ from urllib.parse import urlsplit
 
 import obs_ws
 import relay
+import watchdog
 
 STREAM_ID_RE = re.compile(r"^[a-z][a-z0-9-]{1,23}$")
 MAX_SLOTS = 8
 ENCODER = "com.apple.videotoolbox.videoencoder.ave.avc"
 DEFAULT_VIDEO = {"width": 1920, "height": 1080, "fps": 30, "bitrate_kbps": 6000}
 SCENE, SOURCE = "Page", "PageSource"
+DEFAULT_SERVER = "rtmps://a.rtmps.youtube.com:443/live2"
+LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1", "[::1]")
+STATE_RECENT_S = 30.0       # how long after a watchdog action a stream reads "retrying"
+OBS_OBSERVATION_STALE_S = 20.0
+COVER_AFTER_S = 45.0
 
 
 def valid_id(stream_id):
@@ -33,6 +41,24 @@ def valid_id(stream_id):
 def slot_ports(slot):
     """Slot 0 is the original Office layout; control (47810) is shared."""
     return {"shell": 47811 + 10 * slot, "relay": 47812 + 10 * slot, "ws": 4455 + slot}
+
+
+def valid_server(server):
+    """An rtmp(s) ingest URL, no credentials in it."""
+    try:
+        parts = urlsplit(server)
+    except ValueError:
+        return False
+    return parts.scheme in ("rtmp", "rtmps") and bool(parts.hostname) and not parts.username \
+        and not parts.query
+
+
+def is_local_server(server):
+    """True when the ingest is this Mac itself (a test sink), never YouTube."""
+    try:
+        return (urlsplit(server).hostname or "") in LOCAL_HOSTS
+    except ValueError:
+        return False
 
 
 def split_page_url(page_url):
@@ -100,11 +126,20 @@ class Stream:
         self.ws = None
         self.desired = "stopped"
         self.started_at = 0.0
-        self.restarts = 0
         self.last_error = ""
         self.bring_lock = threading.Lock()
         self.servers = []
         self.bound = False
+        self.wd = watchdog.Watchdog(time.time())
+        self.streaming = False      # the stream (not just OBS) is wanted
+        self.takeover = False
+        self.server = ""
+        self.refusal = ""           # why the last start was refused: the stream's setup_error
+        self.live = None            # last watchdog observation of the output
+        self.watch_busy = threading.Lock()
+        self.baseline = None        # GetStats at output start, for skipped-frame deltas
+        self.applied = None         # fingerprint of the server+key OBS's output was started with
+        self.reapply = False        # an explicit start asked for the session to be re-applied
 
     # ----------------------------------------------------------- paths/secrets
     def p(self, *parts):
@@ -122,6 +157,53 @@ class Stream:
 
     def has_page_key(self):
         return bool(self.page_key())
+
+    # ------------------------------------------------------- stream session
+    # session.json = {"server": ..., "key": ...}, 0600 inside the 0700 dir. The
+    # key reaches OBS only over the loopback websocket; it is never in argv, a
+    # log line, status or an error (every stored error goes through redact()).
+    def read_session(self):
+        path = self.p("secrets", "session.json")
+        try:
+            os.chmod(path, 0o600)   # fs/upload does not promise a file mode
+            with open(path) as f:
+                d = json.load(f)
+        except (OSError, ValueError):
+            return None
+        if not isinstance(d, dict) or not isinstance(d.get("key"), str) or not d["key"]:
+            return None
+        return d
+
+    def key(self):
+        d = self.read_session()
+        return d["key"] if d else ""
+
+    def has_key(self):
+        return bool(self.key())
+
+    def drop_session(self):
+        try:
+            os.unlink(self.p("secrets", "session.json"))
+        except OSError:
+            pass
+
+    def key_mac(self, nonce):
+        """HMAC of a caller-chosen nonce under the key: lets the app prove the
+        Mac holds the vault's key without the key or a stable hash leaving."""
+        k = self.key()
+        if not k:
+            return ""
+        return hmac.new(k.encode(), str(nonce).encode(), hashlib.sha256).hexdigest()
+
+    def redact(self, text):
+        text = str(text)
+        k = self.key()
+        if k:
+            text = text.replace(k, "[redacted]")
+        return text
+
+    def set_error(self, text):
+        self.last_error = self.redact(text)[:300]
 
     def video(self):
         v = dict(DEFAULT_VIDEO)
@@ -251,6 +333,9 @@ class Stream:
             _write_private(self.p("obs.pid"), str(self.pid))
             self.started_at = time.time()
             self.ws = None
+            self.wd.reset(self.started_at)
+            self.live = None
+            self.applied = None
             self.log("stream %s: OBS started pid=%d" % (self.id, self.pid))
 
     def stop_obs(self, timeout=15):
@@ -292,7 +377,8 @@ class Stream:
             if not self.alive():
                 raise RuntimeError("OBS exited while starting")
             try:
-                ws = obs_ws.ObsWs(port=self.ports["ws"], password=self.ws_password()).connect()
+                events = obs_ws.EVENT_INPUT_VOLUME_METERS if self.cfg.get("audio") == "page" else 0
+                ws = obs_ws.ObsWs(port=self.ports["ws"], password=self.ws_password(), events=events).connect()
                 self.ws = ws
                 return ws
             except (OSError, obs_ws.ObsWsError, ValueError) as e:
@@ -343,17 +429,124 @@ class Stream:
             f.write(base64.b64decode(raw))
         return path
 
+    # --------------------------------------------------------- stream output
+    def apply_service(self, ws, server):
+        """Hand the ingest URL and key to OBS over the loopback websocket."""
+        ws.request("SetStreamServiceSettings", {
+            "streamServiceType": "rtmp_custom",
+            "streamServiceSettings": {"server": server, "key": self.key(), "use_auth": False}})
+
+    def start_output(self):
+        """Point OBS at the session's ingest and start the output. Idempotent.
+        OBS refuses new service settings while the output runs, so a changed
+        session (a rotated key) stops the output first and only then applies
+        it: the output never claims settings it was not started with."""
+        ws = self.ws_or_none()
+        sess = self.read_session()
+        if ws is None or sess is None:
+            return False
+        server = self.server or sess.get("server") or DEFAULT_SERVER
+        fp = hashlib.sha256(("%s\n%s" % (server, sess["key"])).encode()).hexdigest()
+        force, self.reapply = self.reapply, False
+        try:
+            if ws.request("GetStreamStatus").get("outputActive"):
+                if self.applied == fp or (self.applied is None and not force):
+                    self.applied = fp       # an adopted OBS: trust what it was started with
+                    return True
+                ws.request("StopStream")
+                end = time.time() + 10
+                while ws.request("GetStreamStatus").get("outputActive"):
+                    if time.time() > end:
+                        raise obs_ws.ObsWsError("output did not stop to take the new session")
+                    time.sleep(0.5)
+            self.apply_service(ws, server)
+            ws.request("StartStream")
+            self.applied = fp
+            self.baseline = ws.request("GetStats")
+            return True
+        except obs_ws.ObsWsError as e:
+            self.set_error("StartStream failed: %s" % e)
+            return False
+
+    def stop_output(self):
+        ws = self.ws_or_none()
+        if ws is not None:
+            try:
+                if ws.request("GetStreamStatus").get("outputActive"):
+                    ws.request("StopStream")
+            except obs_ws.ObsWsError as e:
+                self.set_error("StopStream failed: %s" % e)
+
+    def refresh_source(self):
+        ws = self.ws_or_none()
+        if ws is not None:
+            ws.request("PressInputPropertiesButton", {"inputName": SOURCE, "propertyName": "refreshnocache"})
+
+    def persist_desired(self):
+        if self.streaming:
+            _atomic_json(self.p("desired.json"), {"streaming": True, "takeover": self.takeover,
+                                                  "server": self.server})
+        else:
+            try:
+                os.unlink(self.p("desired.json"))
+            except OSError:
+                pass
+
+    def resume_if_streaming(self):
+        """After an agent restart that adopted a live OBS: keep streaming."""
+        try:
+            with open(self.p("desired.json")) as f:
+                d = json.load(f)
+        except (OSError, ValueError):
+            return False
+        if d.get("streaming") and self.alive() and self.has_key():
+            self.streaming, self.takeover, self.server = True, bool(d.get("takeover")), d.get("server") or ""
+            self.desired = "streaming"
+            return True
+        return False
+
     # ------------------------------------------------------------------ state
-    def state(self):
-        if not self.bound:
+    def page_covered(self):
+        return self.stats.snapshot(window=COVER_AFTER_S)["page_reports"] == 0
+
+    def stream_state(self, now=None):
+        now = time.time() if now is None else now
+        if not self.bound or self.refusal:
             return "setup_error"
+        if not self.streaming:
+            if not self.alive():
+                return "starting" if self.desired not in ("stopped",) else "stopped"
+            return "running"
         if not self.alive():
-            return "starting" if self.desired != "stopped" else "stopped"
-        return "running"
+            return "retrying" if self.wd.restarts else "starting"
+        o = self.live
+        if o is None or now - o["at"] > OBS_OBSERVATION_STALE_S:
+            return "retrying" if self.wd.restarts or o else "starting"
+        if o["reconnecting"] or now - self.wd.last_action_at < STATE_RECENT_S and self.wd.last_action:
+            return "retrying"
+        if not o["active"]:
+            return "starting"
+        if self.page_covered():
+            return "covered"
+        if now - self.wd.bytes_changed_at >= watchdog.BYTES_FLAT_S:
+            return "retrying"
+        if self.wd.silent:
+            return "silent"
+        return "sending"
+
+    def state(self):
+        return self.stream_state()
 
     def snapshot(self):
+        now = time.time()
         return {"state": self.state(), "slot": self.slot, "ports": self.ports,
-                "obs": {"running": self.alive(), "pid": self.pid, "restarts": self.restarts,
-                        "uptime_s": int(time.time() - self.started_at) if self.alive() else 0},
+                "obs": {"running": self.alive(), "pid": self.pid, "restarts": self.wd.restarts,
+                        "uptime_s": int(now - self.started_at) if self.alive() else 0},
                 "page": self.stats.snapshot(), "page_key": self.has_page_key(),
+                "key_delivered": self.has_key(), "streaming": self.streaming,
+                "takeover": self.takeover, "watchdog": {
+                    "last_action": self.wd.last_action,
+                    "last_action_age_s": int(now - self.wd.last_action_at) if self.wd.last_action else None,
+                    "next_restart_in_s": max(0, int(self.wd.next_restart_at - now))},
+                "audio": {"mode": self.cfg.get("audio", "off"), "silent": self.wd.silent},
                 "error": self.last_error}

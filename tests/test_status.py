@@ -129,7 +129,7 @@ async def test_mcp_roundtrip(monkeypatch):
     lst = await http_handler.handle_request({"id": 2, "method": "tools/list"})
     assert [t["name"] for t in lst["result"]["tools"]] == [
         "obs_status", "obs_install", "obs_stream_list", "obs_stream_add", "obs_stream_reconcile", "obs_stream_remove",
-        "obs_stream_sync_secrets", "obs_bench", "obs_screenshot"]
+        "obs_stream_sync_secrets", "obs_start", "obs_stop", "obs_verify", "obs_bench", "obs_screenshot"]
     call = await http_handler.handle_request(
         {"id": 3, "method": "tools/call", "params": {"name": "obs_status", "arguments": {}}})
     assert json.loads(call["result"]["content"][0]["text"])["state"] == "host_offline"

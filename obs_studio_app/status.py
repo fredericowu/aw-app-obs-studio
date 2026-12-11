@@ -1,8 +1,9 @@
 """``obs_status``: what is true about the Mac right now, with each failure
 reported as itself and never as healthy.
 
-States reported here (the stream states come with the host agent in later
-PRs): ``setup_error`` (app not configured), ``host_not_found``,
+States reported here (stream states: stopped, starting, running (OBS up, not
+streaming), sending, covered (the page cover is showing), retrying (the watchdog
+is recovering), silent (audio mode page, input meter flat 60 s), setup_error): ``setup_error`` (app not configured), ``host_not_found``,
 ``host_offline``, ``not_installed``, ``installing``, ``installed``,
 ``stale`` (the agent's own state file stopped updating) and ``unreachable``
 (the host answered but the probe did not).
@@ -123,7 +124,9 @@ def with_streams(out: dict, registered: dict) -> dict:
         else:
             h = host_side[sid]
             entry.update(state=h.get("state", "unknown"), obs=h.get("obs"), page_key=h.get("page_key"),
-                         ports=h.get("ports"), page=h.get("page"))
+                         ports=h.get("ports"), page=h.get("page"), key_delivered=h.get("key_delivered"),
+                         streaming=h.get("streaming"), takeover=h.get("takeover"),
+                         watchdog=h.get("watchdog"), audio=h.get("audio"))
             if h.get("error"):
                 entry["error"] = h["error"]
         merged[sid] = entry

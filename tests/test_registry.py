@@ -12,17 +12,17 @@ SPEC = {"id": "office", "page_url": "https://h.test/api/apps/office/?source=live
 def test_slots_are_assigned_once_and_never_reused_by_order(tmp_path):
     reg = registry.Registry(str(tmp_path))
     assert reg.add(SPEC, 3)["slot"] == 0
-    assert reg.add({**SPEC, "id": "radio"}, 3)["slot"] == 1
+    assert reg.add({**SPEC, "id": "radio", "stream_key_secret": "yt_radio"}, 3)["slot"] == 1
     reg.remove("office")
     assert reg.list()["radio"]["slot"] == 1  # radio keeps its ports when office goes away
-    assert reg.add({**SPEC, "id": "third"}, 3)["slot"] == 0  # the freed slot is reused, not shifted
+    assert reg.add({**SPEC, "id": "third", "stream_key_secret": "yt_third"}, 3)["slot"] == 0  # the freed slot is reused, not shifted
 
 
 def test_registry_enforces_max_streams_and_unique_ids(tmp_path):
     reg = registry.Registry(str(tmp_path))
     reg.add(SPEC, 1)
     with pytest.raises(registry.RegistryError, match="max_streams is 1"):
-        reg.add({**SPEC, "id": "radio"}, 1)
+        reg.add({**SPEC, "id": "radio", "stream_key_secret": "yt_radio"}, 1)
     with pytest.raises(registry.RegistryError, match="already exists"):
         reg.add(SPEC, 2)
 
@@ -146,7 +146,7 @@ def test_secrets_client_lists_before_reading_and_never_prompts_for_a_gated_secre
             return 200, {"secrets": [{"name": "gated", "auto_approve": False}, {"name": "open", "auto_approve": True}]}
         return 200, {"value": "V"}
     monkeypatch.setattr(secrets_client, "_call", call)
-    with pytest.raises(secrets_client.SecretError, match="approval-gated"):
+    with pytest.raises(secrets_client.SecretError, match="needs a human approval"):
         secrets_client.fetch_secret("gated", "r")
     with pytest.raises(secrets_client.SecretError, match="does not exist"):
         secrets_client.fetch_secret("missing", "r")

@@ -40,6 +40,9 @@
         "obs_stream_remove",
         "obs_stream_reconcile",
         "obs_stream_sync_secrets",
+        "obs_start",
+        "obs_stop",
+        "obs_verify",
         "obs_bench",
         "obs_screenshot"
       ]
