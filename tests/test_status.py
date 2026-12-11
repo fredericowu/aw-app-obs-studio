@@ -114,8 +114,10 @@ def test_unfinished_snapshot_is_unreachable(monkeypatch):
 
 
 def test_settings_defaults():
-    assert settings.resolve(None) == {"remote_host_id": ""}
+    assert settings.resolve(None) == {"remote_host_id": "", "max_streams": 2}
     assert settings.resolve({"remote_host_id": "z"})["remote_host_id"] == "z"
+    assert settings.resolve({"max_streams": 99})["max_streams"] == 8
+    assert settings.resolve({"max_streams": "junk"})["max_streams"] == 2
 
 
 @pytest.mark.asyncio
@@ -125,7 +127,9 @@ async def test_mcp_roundtrip(monkeypatch):
     assert init["result"]["serverInfo"]["name"] == "aw-obs-studio"
     assert await http_handler.handle_request({"method": "notifications/initialized"}) is None
     lst = await http_handler.handle_request({"id": 2, "method": "tools/list"})
-    assert [t["name"] for t in lst["result"]["tools"]] == ["obs_status", "obs_install", "obs_bench", "obs_screenshot", "obs_set_office_key"]
+    assert [t["name"] for t in lst["result"]["tools"]] == [
+        "obs_status", "obs_install", "obs_stream_list", "obs_stream_add", "obs_stream_remove",
+        "obs_stream_sync_secrets", "obs_bench", "obs_screenshot"]
     call = await http_handler.handle_request(
         {"id": 3, "method": "tools/call", "params": {"name": "obs_status", "arguments": {}}})
     assert json.loads(call["result"]["content"][0]["text"])["state"] == "host_offline"

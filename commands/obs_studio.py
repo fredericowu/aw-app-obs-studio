@@ -106,6 +106,8 @@ def _action(verb: str, rest: list[str]) -> int:
     if verb == "screenshot":
         return _show(*_call("POST", f"/streams/{stream}/screenshot"))
     try:
+        if "--seconds" in rest and _flag(rest, "--seconds") is None:
+            raise ValueError("missing value")
         seconds = int(_flag(rest, "--seconds") or 120)
     except ValueError:
         print("obs-studio: --seconds requires an integer", file=sys.stderr)

@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from obs_studio_app import host, remote_host, status
+from obs_studio_app import host, registry, remote_host, status
 
 
 class Recorder:
@@ -47,17 +47,42 @@ def test_install_pins_the_build():
     assert len(host.OBS_SHA256) == 64
 
 
-def test_office_key_travels_by_upload_only(rec):
-    host.set_office_key("sekret-value-123")
+def test_page_key_travels_by_upload_only_to_its_own_stream_dir(rec):
+    host.sync_page_key("radio", "sekret-value-123")
     assert all("sekret-value-123" not in c for c in rec.cmds)
-    assert dict(rec.uploads)["/Users/aw/.aw-obs-studio/secrets/office.key"] == b"sekret-value-123"
+    assert dict(rec.uploads)["/Users/aw/.aw-obs-studio/streams/radio/secrets/page.key"] == b"sekret-value-123"
     assert "chmod 600" in rec.cmds[-1]
 
 
 @pytest.mark.parametrize("bad", ["", "has space", "x" * 600])
-def test_office_key_rejects_malformed(rec, bad):
+def test_page_key_rejects_malformed(rec, bad):
     with pytest.raises(host.AgentError):
-        host.set_office_key(bad)
+        host.sync_page_key("radio", bad)
+
+
+@pytest.mark.parametrize("bad", ["../etc", "Radio", "a", "", None, "x;rm -rf /"])
+def test_stream_id_never_reaches_a_path_or_command_unvalidated(rec, bad):
+    for call in (lambda: host.sync_page_key(bad, "k"), lambda: host.stream_delete(bad),
+                 lambda: host.bench_start(bad), lambda: host.screenshot(bad)):
+        with pytest.raises(registry.RegistryError):
+            call()
+    assert not rec.cmds
+
+
+def test_stream_put_and_delete_use_stream_paths_and_push_max_streams(rec):
+    rec.out = json.dumps({"ok": True})
+    host.stream_put({"id": "radio", "page_url": "https://h.test/p", "slot": 1}, 2)
+    assert "/settings" in rec.cmds[-2] and "/streams/radio" in rec.cmds[-1] and "-X PUT" in rec.cmds[-1]
+    host.stream_delete("radio")
+    assert "-X DELETE" in rec.cmds[-1] and "/streams/radio" in rec.cmds[-1]
+
+
+def test_bench_targets_the_named_stream_and_validates_the_others(rec):
+    rec.out = json.dumps({"ok": True})
+    host.bench_start("office", 30, ["office2"])
+    assert "/streams/office/bench/start" in rec.cmds[-1] and "office2" in rec.cmds[-1]
+    with pytest.raises(registry.RegistryError):
+        host.bench_start("office", 30, ["../x"])
 
 
 def test_agent_call_never_embeds_the_token(rec):
@@ -71,7 +96,7 @@ def test_agent_call_never_embeds_the_token(rec):
 def test_agent_call_reports_errors(rec):
     rec.out = json.dumps({"error": "bench already running"})
     with pytest.raises(host.AgentError, match="already running"):
-        host.bench_start(120)
+        host.bench_start("office", 120)
     rec.out = "not json"
     with pytest.raises(host.AgentError, match="not answering"):
         host.bench_result()
@@ -91,8 +116,8 @@ def test_screenshot_downloads_png(rec, monkeypatch, tmp_path):
         seen["remote"], seen["local"] = remote, local
         return 1234
     monkeypatch.setattr(remote_host, "download", fake_download)
-    out = host.screenshot(dest_dir=str(tmp_path))
-    assert out["bytes"] == 1234 and seen["remote"].endswith("s.png")
+    out = host.screenshot("radio", dest_dir=str(tmp_path))
+    assert out["bytes"] == 1234 and seen["remote"].endswith("s.png") and "/streams/radio/screenshot" in rec.cmds[-1]
     assert seen["local"].startswith(str(tmp_path))
 
 
@@ -110,27 +135,28 @@ def test_probe_reads_install_file():
     assert state is None and install["phase"] == "mounting" and facts["os"] == "27.2"
 
 
-def test_tool_handlers_and_routes(rec, monkeypatch):
+def test_tool_handlers_and_routes(rec, monkeypatch, tmp_path):
     from fastapi.testclient import TestClient
 
     from obs_studio_app import routes
     from obs_studio_app.mcp import tools
 
+    monkeypatch.setenv("AW_WORKSPACE_HOME", str(tmp_path))
+    registry.Registry().add({"id": "office", "page_url": "https://h.test/p"}, 2)
     rec.out = json.dumps({"state": "none", "path": "/x/s.png"})
     monkeypatch.setattr(remote_host, "download", lambda *a, **k: 7)
     assert json.loads(tools.HANDLERS["obs_install"]({}))["state"] == "installing"
     assert "state" in json.loads(tools.HANDLERS["obs_bench"]({"action": "result"}))
-    assert tools.HANDLERS["obs_bench"]({"seconds": 30})
-    assert json.loads(tools.HANDLERS["obs_screenshot"]({}))["bytes"] == 7
-    assert json.loads(tools.HANDLERS["obs_set_office_key"]({"value": "abc"})) == {"ok": True}
-    assert "abc" not in json.dumps(rec.cmds)
+    assert tools.HANDLERS["obs_bench"]({"stream": "office", "seconds": 30})
+    assert json.loads(tools.HANDLERS["obs_screenshot"]({"stream": "office"}))["bytes"] == 7
 
     client = TestClient(routes.build_routes())
     assert client.post("/install").json()["ok"] is True
     assert client.get("/bench").json()["ok"] is True
-    assert client.post("/bench?seconds=15").json()["ok"] is True
-    assert client.post("/screenshot").json()["bytes"] == 7
+    assert client.post("/streams/office/bench?seconds=15").json()["ok"] is True
+    assert client.post("/streams/office/screenshot").json()["result"]["bytes"] == 7
+    assert client.post("/streams/ghost/screenshot").status_code == 502  # unknown stream is a clean error
     monkeypatch.setattr(remote_host, "exec", lambda *a, **k: (_ for _ in ()).throw(
         remote_host.HostOffline("down")))
-    r = client.post("/bench")
+    r = client.post("/streams/office/bench")
     assert r.status_code == 502 and r.json()["ok"] is False
