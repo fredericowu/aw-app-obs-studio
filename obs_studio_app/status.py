@@ -102,6 +102,8 @@ def obs_status(config: dict | None, host_override: str | None = None, now: float
     if result["state"] not in ("stale", "not_installed", "installing", "setup_error") \
             and isinstance((agent_state or {}).get("streams"), dict):
         result["agent_streams"] = agent_state["streams"]
+        if isinstance(agent_state.get("listeners"), dict):
+            result["listeners"] = agent_state["listeners"]
     return result
 
 

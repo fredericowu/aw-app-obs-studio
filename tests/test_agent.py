@@ -519,3 +519,21 @@ def test_page_that_never_reports_is_named_not_swallowed(host_agent):
     class Fake:
         stats = relay.Stats()
     assert host_agent.wait_for_page(Fake, timeout=0.2) is False
+
+
+def test_listener_parser_and_exposure_report(host_agent, tmp_path, monkeypatch):
+    out = "p1\nn127.0.0.1:47810\nn*:4455\nn127.0.0.1:47811\nn127.0.0.1:47812\nn[::1]:9\nn*:4456\n"
+    assert agent.parse_listeners(out)[4455] == {"*"}
+    st = _stream(tmp_path, "office", 0)
+    host_agent.STREAMS["office"] = st
+    monkeypatch.setattr(agent.subprocess, "run", lambda *a, **k: types_ns(stdout=out))
+    monkeypatch.setitem(agent.LISTEN_CACHE, "value", None)
+    res = agent.listener_check()
+    assert res["agent_ports_loopback_only"] is True and res["obs_websocket_exposed_ports"] == [4455]
+    assert "cannot bind loopback" in res["obs_websocket_note"]
+    wide = "n*:47810\nn127.0.0.1:47811\nn127.0.0.1:47812\n"
+    monkeypatch.setattr(agent.subprocess, "run", lambda *a, **k: types_ns(stdout=wide))
+    monkeypatch.setitem(agent.LISTEN_CACHE, "value", None)
+    res = agent.listener_check()
+    assert res["agent_ports_loopback_only"] is False and res["agent_ports_exposed"] == ["control"]
+    monkeypatch.setitem(agent.LISTEN_CACHE, "value", None)

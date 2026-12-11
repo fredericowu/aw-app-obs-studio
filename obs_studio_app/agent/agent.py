@@ -365,6 +365,47 @@ def run_bench(ids, seconds, bench):
         s.stop_obs()
 
 
+# --------------------------------------------------------------- listener check
+def parse_listeners(lsof_out):
+    """{port: address} from ``lsof -nP -iTCP -sTCP:LISTEN -Fn`` (lines like n127.0.0.1:47810, n*:4455)."""
+    found = {}
+    for line in lsof_out.splitlines():
+        if line.startswith("n") and ":" in line:
+            addr, _, port = line[1:].rpartition(":")
+            if port.isdigit():
+                found.setdefault(int(port), set()).add(addr)
+    return found
+
+
+LISTEN_CACHE = {"at": 0.0, "value": None}
+
+
+def listener_check():
+    """Where do our ports listen? Agent ports (control, shell, relay) must be
+    127.0.0.1 only. obs-websocket has no loopback-bind option in OBS 33, so a
+    wide bind is reported as ``exposed`` (password-protected only), never hidden."""
+    if LISTEN_CACHE["value"] is not None and time.time() - LISTEN_CACHE["at"] < 60:
+        return LISTEN_CACHE["value"]
+    try:
+        out = subprocess.run(["lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-Fn"], capture_output=True,
+                             text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return {"error": "lsof failed"}
+    found = parse_listeners(out)
+    ours = [("control", CONTROL_PORT)]
+    for s in STREAMS.values():
+        ours += [("%s shell" % s.id, s.ports["shell"]), ("%s relay" % s.id, s.ports["relay"])]
+    wide = [name for name, port in ours if found.get(port, set()) - {"127.0.0.1"}]
+    ws_wide = sorted(s.ports["ws"] for s in STREAMS.values()
+                     if found.get(s.ports["ws"], set()) - {"127.0.0.1", "[::1]"})
+    value = {"agent_ports_loopback_only": not wide, "agent_ports_exposed": wide,
+             "obs_websocket_exposed_ports": ws_wide,
+             "obs_websocket_note": "obs-websocket 33 cannot bind loopback only; protected by a per-stream "
+                                   "random password, not by the network" if ws_wide else ""}
+    LISTEN_CACHE.update(at=time.time(), value=value)
+    return value
+
+
 # ------------------------------------------------------------------ state file
 def current_state():
     inst = {}
@@ -387,7 +428,7 @@ def current_state():
     bench = HOST["bench"] or {}
     errors = [("%s: %s" % (sid, v["error"])) for sid, v in snaps.items() if v["error"]]
     return {"state": state, "agent_version": AGENT_VERSION, "updated_at": int(time.time()),
-            "pid": os.getpid(), "streams": snaps, "install": inst,
+            "pid": os.getpid(), "streams": snaps, "install": inst, "listeners": listener_check(),
             "bench": {"state": bench.get("state"), "streams": bench.get("streams")} if bench else None,
             "error": "; ".join(errors)[:300] or inst.get("error") or ""}
 

@@ -152,3 +152,12 @@ def test_secrets_client_lists_before_reading_and_never_prompts_for_a_gated_secre
         secrets_client.fetch_secret("missing", "r")
     assert all(m == "GET" for m, _ in seen)  # no read call was made for either
     assert secrets_client.fetch_secret("open", "r") == "V"
+
+
+def test_listener_report_reaches_obs_status(monkeypatch):
+    listeners = {"agent_ports_loopback_only": True, "obs_websocket_exposed_ports": [4455]}
+    probe = ("OS=1 ARCH=arm64\nSTATE=" + json.dumps({"state": "running", "updated_at": 100, "listeners": listeners,
+                                                      "streams": {"a1": {"state": "running"}}}) + "\n")
+    monkeypatch.setattr(remote_host, "exec", lambda *a, **k: (probe, "", 0))
+    out = status.obs_status({"remote_host_id": "h"}, now=110)
+    assert out["listeners"]["obs_websocket_exposed_ports"] == [4455]
