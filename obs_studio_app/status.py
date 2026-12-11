@@ -119,7 +119,7 @@ def with_streams(out: dict, registered: dict) -> dict:
             entry.update(state="unknown", error=f"host state is {out.get('state')}")
         elif sid not in host_side:
             entry.update(state="missing_on_host",
-                         error="registered here but the Mac has no such stream: re-run obs_stream_add")
+                         error="registered here but the Mac has no such stream: run obs_stream_reconcile")
         else:
             h = host_side[sid]
             entry.update(state=h.get("state", "unknown"), obs=h.get("obs"), page_key=h.get("page_key"),

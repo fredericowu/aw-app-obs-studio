@@ -38,6 +38,7 @@
         "obs_stream_list",
         "obs_stream_add",
         "obs_stream_remove",
+        "obs_stream_reconcile",
         "obs_stream_sync_secrets",
         "obs_bench",
         "obs_screenshot"

@@ -91,6 +91,20 @@ def _obs_stream_add(args: dict) -> str:
     return json.dumps(result, indent=2)
 
 
+def _obs_stream_reconcile(args: dict) -> str:
+    """Push a registered stream's stored spec and slot to the Mac again (for a
+    stream reported ``missing_on_host``) and re-sync its page key."""
+    sid = _known_stream(args)
+    entry = _reg().get(sid)
+    host.stream_put(entry, _max_streams(), _override(args))
+    result: dict = {"stream": entry}
+    try:
+        result.update(_sync_page_key(sid, entry, _override(args)))
+    except (secrets_client.SecretError, host.AgentError, remote_host.HostCommandFailed) as exc:
+        result["page_key"] = f"not synced: {exc}"
+    return json.dumps(result, indent=2)
+
+
 def _obs_stream_remove(args: dict) -> str:
     sid = _stream_arg(args)
     try:
@@ -161,6 +175,13 @@ TOOLS = [
             "autostart": {"type": "boolean"}, **_VIDEO, **_HOST_PROP}},
     },
     {
+        "name": "obs_stream_reconcile",
+        "description": "Re-create a registered stream on the Mac from the stored spec and slot (use when "
+                       "obs_status reports it missing_on_host), then re-sync its page key.",
+        "inputSchema": {"type": "object", "required": ["stream"],
+                        "properties": {"stream": _STREAM, **_HOST_PROP}},
+    },
+    {
         "name": "obs_stream_remove",
         "description": "Remove a stream from the registry and the Mac. Refuses while its OBS is running.",
         "inputSchema": {"type": "object", "required": ["stream"],
@@ -194,5 +215,6 @@ TOOLS = [
 ]
 HANDLERS = {"obs_status": _obs_status, "obs_install": _obs_install, "obs_stream_list": _obs_stream_list,
             "obs_stream_add": _obs_stream_add, "obs_stream_remove": _obs_stream_remove,
+            "obs_stream_reconcile": _obs_stream_reconcile,
             "obs_stream_sync_secrets": _obs_stream_sync_secrets, "obs_bench": _obs_bench,
             "obs_screenshot": _obs_screenshot}

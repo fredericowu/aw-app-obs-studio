@@ -526,14 +526,59 @@ def test_listener_parser_and_exposure_report(host_agent, tmp_path, monkeypatch):
     assert agent.parse_listeners(out)[4455] == {"*"}
     st = _stream(tmp_path, "office", 0)
     host_agent.STREAMS["office"] = st
-    monkeypatch.setattr(agent.subprocess, "run", lambda *a, **k: types_ns(stdout=out))
+    monkeypatch.setattr(agent.subprocess, "run", lambda *a, **k: types_ns(stdout=out, returncode=0))
     monkeypatch.setitem(agent.LISTEN_CACHE, "value", None)
     res = agent.listener_check()
     assert res["agent_ports_loopback_only"] is True and res["obs_websocket_exposed_ports"] == [4455]
     assert "cannot bind loopback" in res["obs_websocket_note"]
     wide = "n*:47810\nn127.0.0.1:47811\nn127.0.0.1:47812\n"
-    monkeypatch.setattr(agent.subprocess, "run", lambda *a, **k: types_ns(stdout=wide))
+    monkeypatch.setattr(agent.subprocess, "run", lambda *a, **k: types_ns(stdout=wide, returncode=0))
     monkeypatch.setitem(agent.LISTEN_CACHE, "value", None)
     res = agent.listener_check()
     assert res["agent_ports_loopback_only"] is False and res["agent_ports_exposed"] == ["control"]
     monkeypatch.setitem(agent.LISTEN_CACHE, "value", None)
+
+
+def test_a_failed_lsof_is_unknown_not_all_clear_and_not_cached(host_agent, tmp_path, monkeypatch):
+    host_agent.STREAMS["office"] = _stream(tmp_path)
+    monkeypatch.setitem(agent.LISTEN_CACHE, "value", None)
+    monkeypatch.setattr(agent.subprocess, "run", lambda *a, **k: types_ns(stdout="", returncode=1))
+    res = agent.listener_check()
+    assert res["agent_ports_loopback_only"] is None and "failed" in res["error"]
+    assert agent.LISTEN_CACHE["value"] is None
+
+
+def test_bench_with_a_vanished_stream_ends_failed_and_frees_the_slot(host_agent, monkeypatch):
+    monkeypatch.setitem(agent.HOST, "bench", None)
+    bench = agent.reserve_bench(["ghost"], 10)
+    agent.run_bench(["ghost"], 10, bench)
+    assert bench["state"] == "failed"
+    assert agent.reserve_bench(["office"], 10) is not None  # no stuck reservation
+
+
+def test_a_stream_in_a_running_bench_cannot_be_removed(host_agent, tmp_path, monkeypatch):
+    host_agent.STREAMS["office"] = _stream(tmp_path)
+    monkeypatch.setitem(agent.HOST, "bench", {"state": "running", "streams": ["office"]})
+    with pytest.raises(ValueError, match="running bench"):
+        host_agent.remove_stream("office")
+
+
+def test_obs_ws_requests_are_serialised_per_connection():
+    port = _serve("pw")
+    ws = obs_ws.ObsWs(port=port, password="pw").connect()
+    inside, overlap = [], []
+    real = ws._request
+
+    def slow(*a, **k):
+        inside.append(1)
+        overlap.append(len(inside))
+        time.sleep(0.2)
+        try:
+            return real(*a, **k)
+        finally:
+            inside.pop()
+    ws._request = slow
+    ts = [threading.Thread(target=lambda: ws.request("GetStats")) for _ in range(2)]
+    [t.start() for t in ts]
+    [t.join(5) for t in ts]
+    assert max(overlap) == 1  # never two requests in flight on one socket

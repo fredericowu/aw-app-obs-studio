@@ -25,7 +25,6 @@ AGENT_VERSION = 2
 ROOT = os.path.expanduser("~/.aw-obs-studio")
 OBS_APP = os.path.join(ROOT, "OBS.app")
 OBS_BIN = os.path.join(OBS_APP, "Contents", "MacOS", "OBS")
-OBS_SUPPORT = os.path.expanduser("~/Library/Application Support/obs-studio")
 CONTROL_PORT = 47810
 STATE_EVERY_S = 10
 DEFAULT_MAX_STREAMS = 2
@@ -146,6 +145,9 @@ def remove_stream(sid):
             raise KeyError(sid)
         if s.alive():
             raise ValueError("stream %s is running; stop it first" % sid)
+        b = HOST["bench"] or {}
+        if b.get("state") == "running" and sid in b.get("streams", []):
+            raise ValueError("stream %s is part of a running bench" % sid)
         s.stop_servers()
         del STREAMS[sid]
         shutil.rmtree(p("streams", sid), ignore_errors=True)
@@ -272,10 +274,11 @@ def run_bench(ids, seconds, bench):
     """Concurrent local-recording bench of the named streams: no stream key, no
     RTMP. Reports each stream's numbers plus system-wide CPU, GPU, RSS and
     swapout delta."""
-    ss = [get_stream(i) for i in ids]
-    for s in ss:
-        s.stats.reset()
+    ss = []
     try:
+        ss = [get_stream(i) for i in ids]
+        for s in ss:
+            s.stats.reset()
         for s in ss:
             if not s.has_page_key():
                 raise RuntimeError("stream %s has no page key on the host" % s.id)
@@ -387,11 +390,15 @@ def listener_check():
     if LISTEN_CACHE["value"] is not None and time.time() - LISTEN_CACHE["at"] < 60:
         return LISTEN_CACHE["value"]
     try:
-        out = subprocess.run(["lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-Fn"], capture_output=True,
-                             text=True, timeout=10).stdout
+        res = subprocess.run(["lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-Fn"], capture_output=True,
+                             text=True, timeout=10)
     except (OSError, subprocess.SubprocessError):
-        return {"error": "lsof failed"}
-    found = parse_listeners(out)
+        res = None
+    if res is None or res.returncode != 0 or not res.stdout.strip():
+        # Unknown is not "all clear": say so and do not cache it.
+        return {"agent_ports_loopback_only": None, "agent_ports_exposed": [],
+                "obs_websocket_exposed_ports": [], "error": "listener inspection failed (lsof)"}
+    found = parse_listeners(res.stdout)
     ours = [("control", CONTROL_PORT)]
     for s in STREAMS.values():
         ours += [("%s shell" % s.id, s.ports["shell"]), ("%s relay" % s.id, s.ports["relay"])]

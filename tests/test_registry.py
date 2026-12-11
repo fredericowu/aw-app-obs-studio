@@ -61,7 +61,7 @@ def test_with_streams_reports_drift_on_either_side():
         "ghost": {"state": "stopped", "slot": 3, "error": ""}}}
     merged = status.with_streams(out, registered)["streams"]
     assert merged["office"]["state"] == "running"
-    assert merged["radio"]["state"] == "missing_on_host" and "obs_stream_add" in merged["radio"]["error"]
+    assert merged["radio"]["state"] == "missing_on_host" and "obs_stream_reconcile" in merged["radio"]["error"]
     assert merged["ghost"]["state"] == "not_in_registry" and merged["ghost"]["registered"] is False
     assert "agent_streams" not in status.with_streams(out, registered)
 
@@ -161,3 +161,13 @@ def test_listener_report_reaches_obs_status(monkeypatch):
     monkeypatch.setattr(remote_host, "exec", lambda *a, **k: (probe, "", 0))
     out = status.obs_status({"remote_host_id": "h"}, now=110)
     assert out["listeners"]["obs_websocket_exposed_ports"] == [4455]
+
+
+def test_missing_on_host_stream_is_recreated_from_the_stored_spec(fake_host):
+    tools.HANDLERS["obs_stream_add"](SPEC)
+    fake_host.clear()
+    out = json.loads(tools.HANDLERS["obs_stream_reconcile"]({"stream": "office"}))
+    assert fake_host == [("put", "office", 2), ("key", "office", 40)]
+    assert out["stream"]["slot"] == 0  # same slot, so the same ports as before
+    with pytest.raises(registry.RegistryError):
+        tools.HANDLERS["obs_stream_reconcile"]({"stream": "ghost"})
