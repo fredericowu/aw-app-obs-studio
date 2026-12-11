@@ -163,23 +163,20 @@ def running_count():
 
 # ------------------------------------------------------------------ OBS life
 def bring_up(s):
-    """Start this stream's OBS (one bring-up at a time), wait for its websocket
-    and make sure the scene exists."""
-    if s.bringing_up:
-        return
-    s.bringing_up = True
-    try:
-        with BRINGUP:
-            if not s.alive() and running_count() >= settings()["max_streams"]:
-                raise RuntimeError("max_streams (%d) reached" % settings()["max_streams"])
-            s.start_obs()
-            s.ensure_scene(s.connect_ws())
-            s.last_error = ""
-    except Exception as e:  # noqa: BLE001
-        s.last_error = str(e)[:300]
-        log("stream %s: bring_up failed: %s" % (s.id, e))
-    finally:
-        s.bringing_up = False
+    """Start this stream's OBS (one bring-up at a time host-wide), wait for its
+    websocket and make sure the scene exists. Idempotent and blocking: a second
+    caller waits for the first and then finds OBS already up."""
+    with s.bring_lock:
+        try:
+            with BRINGUP:
+                if not s.alive() and running_count() >= settings()["max_streams"]:
+                    raise RuntimeError("max_streams (%d) reached" % settings()["max_streams"])
+                s.start_obs()
+                s.ensure_scene(s.ws if (s.ws is not None and s.alive()) else s.connect_ws())
+                s.last_error = ""
+        except Exception as e:  # noqa: BLE001
+            s.last_error = str(e)[:300]
+            log("stream %s: bring_up failed: %s" % (s.id, e))
 
 
 # ---------------------------------------------------------------- process stats
@@ -385,7 +382,7 @@ def supervisor():
             for s in list(STREAMS.values()):
                 with s.lock:
                     if s.desired in ("running", "bench") and not s.alive() and s.bound \
-                            and not s.bringing_up and os.access(OBS_BIN, os.X_OK):
+                            and not s.bring_lock.locked() and os.access(OBS_BIN, os.X_OK):
                         if s.pid:
                             s.restarts += 1
                             log("stream %s: OBS died, restarting" % s.id)

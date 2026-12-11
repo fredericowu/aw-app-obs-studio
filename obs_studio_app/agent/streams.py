@@ -102,7 +102,7 @@ class Stream:
         self.started_at = 0.0
         self.restarts = 0
         self.last_error = ""
-        self.bringing_up = False
+        self.bring_lock = threading.Lock()
         self.servers = []
         self.bound = False
 
