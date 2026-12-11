@@ -15,7 +15,7 @@ import shlex
 import tempfile
 import time
 
-from . import remote_host
+from . import registry, remote_host
 
 OBS_VERSION = "33.0.3"
 OBS_URL = ("https://github.com/obsproject/obs-studio/releases/download/"
@@ -26,7 +26,7 @@ OBS_SHA256 = "92212873b6f84c54285203cac3f846590ac00dfad76b312cf266100ff5edf0c8"
 
 LABEL = "com.aw.obs-studio-agent"
 AGENT_SRC = pathlib.Path(__file__).parent / "agent"
-AGENT_FILES = ("agent.py", "relay.py", "obs_ws.py")
+AGENT_FILES = ("agent.py", "streams.py", "relay.py", "obs_ws.py")
 CONTROL = "http://127.0.0.1:47810"
 CALL_TIMEOUT_S = 25
 
@@ -91,27 +91,6 @@ def install(host_override: str | None = None) -> dict:
     return {"state": "installing", "obs_version": OBS_VERSION, "sha256": OBS_SHA256}
 
 
-def set_office_key(value: str, host_override: str | None = None) -> dict:
-    """Deliver the read-only Office key to the Mac as a 0600 file. The value
-    only ever travels through fs/upload."""
-    if not value or len(value) > 512 or any(c.isspace() for c in value):
-        raise AgentError("key looks malformed")
-    home = _exec("echo $HOME", host_override, 15).strip()
-    fd, path = tempfile.mkstemp(suffix=".key")
-    try:
-        os.write(fd, value.encode())
-        os.close(fd)
-        os.chmod(path, 0o600)
-        remote_host.upload(path, f"{home}/.aw-obs-studio/secrets/office.key", host_override=host_override)
-    finally:
-        try:
-            os.unlink(path)
-        except OSError:
-            pass
-    _exec(f"chmod 600 {shlex.quote(home)}/.aw-obs-studio/secrets/office.key", host_override, 15)
-    return {"ok": True}
-
-
 def agent_call(path: str, body: dict | None = None, host_override: str | None = None,
                method: str | None = None) -> dict:
     method = method or ("POST" if body is not None else "GET")
@@ -130,18 +109,63 @@ def agent_call(path: str, body: dict | None = None, host_override: str | None = 
     return data
 
 
-def bench_start(seconds: int = 120, host_override: str | None = None) -> dict:
-    return agent_call("/bench/start", {"seconds": int(seconds)}, host_override)
+def stream_put(spec: dict, max_streams: int, host_override: str | None = None) -> dict:
+    """Create or update a stream on the Mac. The spec holds no secret."""
+    agent_call("/settings", {"max_streams": int(max_streams)}, host_override)
+    sid = registry.require_id(spec.get("id"))
+    return agent_call(f"/streams/{sid}", spec, host_override, method="PUT")
+
+
+def stream_delete(stream_id: str, host_override: str | None = None) -> dict:
+    sid = registry.require_id(stream_id)
+    return agent_call(f"/streams/{sid}", None, host_override, method="DELETE")
+
+
+def host_streams(host_override: str | None = None) -> dict:
+    """Streams the agent actually runs, for comparison with the registry."""
+    return agent_call("/streams", None, host_override).get("streams", {})
+
+
+def sync_page_key(stream_id: str, value: str, host_override: str | None = None) -> dict:
+    """Deliver a stream's page key to its 0600 file on the Mac. The value only
+    ever travels through fs/upload, never an exec command string."""
+    sid = registry.require_id(stream_id)
+    if not value or len(value) > 512 or any(c.isspace() for c in value):
+        raise AgentError("key looks malformed")
+    home = _exec("echo $HOME", host_override, 15).strip()
+    dest = f"{home}/.aw-obs-studio/streams/{sid}/secrets/page.key"
+    fd, path = tempfile.mkstemp(suffix=".key")
+    try:
+        os.write(fd, value.encode())
+        os.close(fd)
+        os.chmod(path, 0o600)
+        remote_host.upload(path, dest, host_override=host_override)
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+    _exec(f"chmod 600 {shlex.quote(dest)}", host_override, 15)
+    return {"ok": True, "stream": sid}
+
+
+def bench_start(stream_id: str, seconds: int = 120, with_streams: list | None = None,
+                host_override: str | None = None) -> dict:
+    sid = registry.require_id(stream_id)
+    others = [registry.require_id(i) for i in (with_streams or [])]
+    return agent_call(f"/streams/{sid}/bench/start",
+                      {"seconds": int(seconds), "with": others}, host_override)
 
 
 def bench_result(host_override: str | None = None) -> dict:
     return agent_call("/bench", None, host_override)
 
 
-def screenshot(dest_dir: str | None = None, host_override: str | None = None) -> dict:
-    remote = agent_call("/screenshot", {}, host_override)["path"]
+def screenshot(stream_id: str, dest_dir: str | None = None, host_override: str | None = None) -> dict:
+    sid = registry.require_id(stream_id)
+    remote = agent_call(f"/streams/{sid}/screenshot", {}, host_override)["path"]
     base = pathlib.Path(dest_dir or os.path.join(
         os.environ.get("AW_WORKSPACE_CONTAINER_DIR", "/opt/aw-workspace"), ".tmp", "obs-studio"))
-    local = base / f"obs-{int(time.time())}.png"
+    local = base / f"obs-{sid}-{int(time.time())}.png"
     size = remote_host.download(remote, str(local), host_override=host_override)
     return {"path": str(local), "bytes": size}

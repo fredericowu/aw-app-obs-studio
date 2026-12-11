@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """aw-obs-studio host agent. Stdlib only, Python 3.9 (the Mac's /usr/bin/python3).
 
-Runs as one launchd LaunchAgent in the logged-in GUI session. It owns OBS (so
-OBS inherits the GUI session), the loopback shell + relay for the Office page,
-the control API the app talks to over remote-host exec (127.0.0.1 only), and
-the state file the app reads. Nothing here listens on a non-loopback address.
+One launchd LaunchAgent in the logged-in GUI session supervises one OBS
+instance per stream (see streams.py), each with its own config root, ports
+and secrets. It also serves the control API the app talks to over remote-host
+exec (127.0.0.1 only) and writes the state file the app reads. Nothing here
+listens on a non-loopback address.
 """
-import base64
 import json
 import os
 import secrets
@@ -19,24 +19,21 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import obs_ws  # noqa: E402
-import relay  # noqa: E402
+import streams as streams_mod  # noqa: E402
 
+AGENT_VERSION = 2
 ROOT = os.path.expanduser("~/.aw-obs-studio")
 OBS_APP = os.path.join(ROOT, "OBS.app")
 OBS_BIN = os.path.join(OBS_APP, "Contents", "MacOS", "OBS")
 OBS_SUPPORT = os.path.expanduser("~/Library/Application Support/obs-studio")
-CONTROL_PORT, SHELL_PORT, RELAY_PORT, WS_PORT = 47810, 47811, 47812, 4455
-OFFICE_PATH = "/api/apps/the-aw-office/?source=live"
-DEFAULTS = {"office_base": "https://api.aw.workspace.aw.tekflox.com",
-            "width": 1920, "height": 1080, "fps": 30, "bitrate": 6000}
-SCENE, SOURCE = "Office", "OfficePage"
+CONTROL_PORT = 47810
 STATE_EVERY_S = 10
+DEFAULT_MAX_STREAMS = 2
 
-STATS = relay.Stats()
 LOCK = threading.RLock()
-RUN = {"desired": "stopped", "proc": None, "ws": None, "started_at": 0.0,
-       "restarts": 0, "last_error": "", "bench": None}
+BRINGUP = threading.Lock()   # one OBS bring-up at a time, host-wide
+STREAMS = {}
+HOST = {"bench": None}
 
 
 def p(*parts):
@@ -45,51 +42,23 @@ def p(*parts):
 
 def log(msg):
     os.makedirs(p("logs"), exist_ok=True)
-    line = "%s %s\n" % (time.strftime("%Y-%m-%dT%H:%M:%S"), msg)
     with open(p("logs", "agent.log"), "a") as f:
-        f.write(line)
+        f.write("%s %s\n" % (time.strftime("%Y-%m-%dT%H:%M:%S"), msg))
 
 
-def read_text(path, default=""):
-    try:
-        with open(path) as f:
-            return f.read().strip()
-    except OSError:
-        return default
-
-
-def write_private(path, text):
-    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-    tmp = path + ".tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        f.write(text)
-    os.replace(tmp, path)
-
-
-def atomic_json(path, obj):
-    tmp = path + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(obj, f)
-    os.replace(tmp, path)
+read_text = streams_mod._read_text
+write_private = streams_mod._write_private
+atomic_json = streams_mod._atomic_json
 
 
 def settings():
-    cfg = dict(DEFAULTS)
+    cfg = {"max_streams": DEFAULT_MAX_STREAMS}
     try:
         with open(p("agent.json")) as f:
             cfg.update(json.load(f))
     except (OSError, ValueError):
         pass
     return cfg
-
-
-def ws_password():
-    pw = read_text(p("secrets", "ws.pass"))
-    if not pw:
-        pw = secrets.token_urlsafe(24)
-        write_private(p("secrets", "ws.pass"), pw)
-    return pw
 
 
 def control_token():
@@ -100,298 +69,286 @@ def control_token():
     return tok
 
 
-# ---------------------------------------------------------------- OBS config
-def backup_user_obs_config():
-    """Keep a copy of any pre-existing OBS settings before the first overwrite,
-    so a Mac that already runs OBS for someone loses nothing."""
-    dest = p("backup-user-obs")
-    if os.path.exists(dest):
-        return
-    os.makedirs(dest, mode=0o700)
-    for rel in ("global.ini", "user.ini", os.path.join("plugin_config", "obs-websocket", "config.json")):
-        src = os.path.join(OBS_SUPPORT, rel)
-        if os.path.isfile(src):
-            shutil.copy2(src, os.path.join(dest, rel.replace(os.sep, "__")))
-    log("backed up pre-existing OBS settings to %s" % dest)
+# ----------------------------------------------------------------- registry
+def new_stream(cfg):
+    return streams_mod.Stream(ROOT, OBS_BIN, cfg, log)
 
 
-def write_obs_config():
-    """Pre-seed OBS so it starts with no wizard, no update prompt and the
-    websocket enabled on loopback-auth. Files are the ones OBS 33.0.3 reads."""
-    pw = ws_password()
-    backup_user_obs_config()
-    os.makedirs(os.path.join(OBS_SUPPORT, "plugin_config", "obs-websocket"), exist_ok=True)
-    atomic_json(os.path.join(OBS_SUPPORT, "plugin_config", "obs-websocket", "config.json"),
-                {"alerts_enabled": False, "auth_required": True, "first_load": False,
-                 "server_enabled": True, "server_password": pw, "server_port": WS_PORT})
-    cfg = settings()
-    prof = os.path.join(OBS_SUPPORT, "basic", "profiles", "aw")
-    os.makedirs(prof, exist_ok=True)
-    with open(os.path.join(prof, "basic.ini"), "w") as f:
-        f.write(
-            "[General]\nName=aw\n\n"
-            "[Video]\nBaseCX=%(w)d\nBaseCY=%(h)d\nOutputCX=%(w)d\nOutputCY=%(h)d\n"
-            "FPSType=0\nFPSCommon=%(fps)d\nScaleType=bicubic\nColorFormat=NV12\n"
-            "ColorSpace=709\nColorRange=Partial\n\n"
-            "[Output]\nMode=Advanced\n\n"
-            "[AdvOut]\nEncoder=%(enc)s\nRecEncoder=none\nRecType=Standard\n"
-            "RecFormat2=mkv\nApplyServiceSettings=false\nUseRescale=false\nTrackIndex=1\n"
-            "RecTracks=1\nRecRB=false\nFFOutputToFile=true\n" % {
-                "w": cfg["width"], "h": cfg["height"], "fps": cfg["fps"],
-                "enc": cfg.get("encoder_id", "com.apple.videotoolbox.videoencoder.ave.avc")})
-    atomic_json(os.path.join(prof, "streamEncoder.json"),
-                {"bitrate": cfg["bitrate"], "rate_control": "CBR", "keyint_sec": 2,
-                 "profile": "high", "bframes": False})
-    os.makedirs(os.path.join(OBS_SUPPORT, "basic", "scenes"), exist_ok=True)
-    body = (
-            "[General]\nFirstRun=true\nMacOSPermissionsDialogLastShown=99\nConfirmOnExit=false\n"
-            "EnableAutoUpdates=false\nPre19Defaults=false\nPre21Defaults=false\nPre23Defaults=false\nPre24.1Defaults=false\n\n"
-            "[Basic]\nProfile=aw\nProfileDir=aw\nSceneCollection=aw\nSceneCollectionFile=aw\n\n"
-            "[BasicWindow]\nWarnBeforeStartingStream=false\nWarnBeforeStoppingStream=false\n"
-            "WarnBeforeStoppingRecord=false\nSysTrayEnabled=false\n")
-    for name in ("global.ini", "user.ini"):
-        with open(os.path.join(OBS_SUPPORT, name), "w") as f:
-            f.write(body)
+def validate_cfg(body, existing=None):
+    """Return a normalised stream config or raise ValueError. The id lands in
+    paths, so it is validated here as well as in the app."""
+    sid = body.get("id")
+    if not streams_mod.valid_id(sid):
+        raise ValueError("stream id must match ^[a-z][a-z0-9-]{1,23}$")
+    streams_mod.split_page_url(str(body.get("page_url") or ""))
+    cfg = {"id": sid, "page_url": body["page_url"],
+           "audio": body.get("audio") if body.get("audio") in ("off", "page") else "off",
+           "autostart": bool(body.get("autostart", False))}
+    for k in ("width", "height", "fps", "bitrate_kbps"):
+        v = body.get(k)
+        if v is not None:
+            if not isinstance(v, int) or isinstance(v, bool) or v <= 0:
+                raise ValueError("%s must be a positive integer" % k)
+            cfg[k] = v
+    slot = body.get("slot")
+    if not isinstance(slot, int) or isinstance(slot, bool) or not 0 <= slot < streams_mod.MAX_SLOTS:
+        raise ValueError("slot must be an integer 0-%d" % (streams_mod.MAX_SLOTS - 1))
+    taken = {s.slot: s.id for s in STREAMS.values() if s.id != sid}
+    if slot in taken:
+        raise ValueError("slot %d is already used by stream %s" % (slot, taken[slot]))
+    cfg["slot"] = slot
+    return cfg
 
 
-def clear_crash_sentinel():
-    """After kill -9 OBS offers safe mode on next start. It keys that on a
-    sentinel file; removing it is what makes a start-after-kill dialog-free."""
-    shutil.rmtree(os.path.join(OBS_SUPPORT, ".sentinel"), ignore_errors=True)
+def save_stream(cfg):
+    os.makedirs(p("streams", cfg["id"], "secrets"), mode=0o700, exist_ok=True)
+    os.chmod(p("streams", cfg["id"]), 0o700)
+    atomic_json(p("streams", cfg["id"], "stream.json"), cfg)
+
+
+def load_streams():
+    base = p("streams")
+    for sid in sorted(os.listdir(base)) if os.path.isdir(base) else []:
+        try:
+            with open(os.path.join(base, sid, "stream.json")) as f:
+                cfg = json.load(f)
+            if cfg.get("id") != sid or not streams_mod.valid_id(sid):
+                raise ValueError("id does not match its directory")
+            s = new_stream(cfg)
+        except (OSError, ValueError, KeyError) as e:
+            log("stream dir %s skipped: %s" % (sid, e))
+            continue
+        s.start_servers()
+        s.adopt()
+        STREAMS[sid] = s
+
+
+def add_stream(body):
+    with LOCK:
+        cfg = validate_cfg(body)
+        old = STREAMS.get(cfg["id"])
+        if old is not None:
+            if old.alive():
+                raise ValueError("stream %s is running; stop it before changing it" % cfg["id"])
+            old.stop_servers()
+        save_stream(cfg)
+        s = new_stream(cfg)
+        s.start_servers()
+        STREAMS[cfg["id"]] = s
+        return s
+
+
+def remove_stream(sid):
+    with LOCK:
+        s = STREAMS.get(sid)
+        if s is None:
+            raise KeyError(sid)
+        if s.alive():
+            raise ValueError("stream %s is running; stop it first" % sid)
+        s.stop_servers()
+        del STREAMS[sid]
+        shutil.rmtree(p("streams", sid), ignore_errors=True)
+
+
+def get_stream(sid):
+    s = STREAMS.get(sid)
+    if s is None:
+        raise KeyError(sid)
+    return s
+
+
+def running_count():
+    return sum(1 for s in STREAMS.values() if s.alive())
 
 
 # ------------------------------------------------------------------ OBS life
-def obs_running():
-    proc = RUN["proc"]
-    return proc is not None and proc.poll() is None
-
-
-def start_obs():
-    with LOCK:
-        if obs_running():
-            return
-        if not os.access(OBS_BIN, os.X_OK):
-            RUN["last_error"] = "OBS is not installed"
-            return
-        write_obs_config()
-        clear_crash_sentinel()
-        out = open(p("logs", "obs-stdout.log"), "a")
-        RUN["proc"] = subprocess.Popen(
-            [OBS_BIN, "--disable-updater", "--disable-missing-files-check",
-             "--collection", "aw", "--profile", "aw", "--scene", SCENE],
-            stdout=out, stderr=out, stdin=subprocess.DEVNULL, start_new_session=True)
-        RUN["started_at"] = time.time()
-        RUN["ws"] = None
-        log("OBS started pid=%d" % RUN["proc"].pid)
-
-
-def stop_obs(timeout=15):
-    with LOCK:
-        proc = RUN["proc"]
-        if proc is None:
-            return
-        if RUN["ws"]:
-            RUN["ws"].close()
-            RUN["ws"] = None
-        if proc.poll() is None:
-            proc.terminate()
-            end = time.time() + timeout
-            while proc.poll() is None and time.time() < end:
-                time.sleep(0.3)
-            if proc.poll() is None:
-                proc.kill()
-        RUN["proc"] = None
-        log("OBS stopped")
-
-
-def connect_ws(wait=45):
-    end = time.time() + wait
-    last = None
-    while time.time() < end:
-        if not obs_running():
-            raise RuntimeError("OBS exited while starting")
-        try:
-            ws = obs_ws.ObsWs(port=WS_PORT, password=ws_password()).connect()
-            RUN["ws"] = ws
-            return ws
-        except (OSError, obs_ws.ObsWsError, ValueError) as e:
-            last = e
-            time.sleep(1.5)
-    raise RuntimeError("obs-websocket not reachable: %s" % last)
-
-
-def ensure_scene(ws):
-    cfg = settings()
-    scenes = [s["sceneName"] for s in ws.request("GetSceneList").get("scenes", [])]
-    if SCENE not in scenes:
-        ws.request("CreateScene", {"sceneName": SCENE})
-    inputs = [i["inputName"] for i in ws.request("GetInputList").get("inputs", [])]
-    page = "http://127.0.0.1:%d/" % SHELL_PORT
-    isettings = {"url": page, "width": cfg["width"], "height": cfg["height"],
-                 "fps_custom": True, "fps": cfg["fps"], "reroute_audio": False,
-                 "shutdown": False, "restart_when_active": False}
-    if SOURCE not in inputs:
-        ws.request("CreateInput", {"sceneName": SCENE, "inputName": SOURCE,
-                                   "inputKind": "browser_source",
-                                   "inputSettings": isettings, "sceneItemEnabled": True})
-    else:
-        ws.request("SetInputSettings", {"inputName": SOURCE, "inputSettings": isettings,
-                                        "overlay": True})
-    ws.request("SetCurrentProgramScene", {"sceneName": SCENE})
-
-
-def bring_up():
-    """Start OBS if needed, wait for the websocket, make sure the scene exists."""
-    if RUN.get("bringing_up"):
+def bring_up(s):
+    """Start this stream's OBS (one bring-up at a time), wait for its websocket
+    and make sure the scene exists."""
+    if s.bringing_up:
         return
-    RUN["bringing_up"] = True
+    s.bringing_up = True
     try:
-        start_obs()
-        ensure_scene(connect_ws())
-        RUN["last_error"] = ""
+        with BRINGUP:
+            if not s.alive() and running_count() >= settings()["max_streams"]:
+                raise RuntimeError("max_streams (%d) reached" % settings()["max_streams"])
+            s.start_obs()
+            s.ensure_scene(s.connect_ws())
+            s.last_error = ""
     except Exception as e:  # noqa: BLE001
-        RUN["last_error"] = str(e)[:300]
-        log("bring_up failed: %s" % e)
+        s.last_error = str(e)[:300]
+        log("stream %s: bring_up failed: %s" % (s.id, e))
     finally:
-        RUN["bringing_up"] = False
+        s.bringing_up = False
 
 
-def ws_or_none():
-    ws = RUN["ws"]
-    if ws is None and obs_running():
-        try:
-            ws = connect_ws(wait=3)
-        except RuntimeError:
-            return None
-    return ws
-
-
-# ---------------------------------------------------------------- process CPU
+# ---------------------------------------------------------------- process stats
 def _cpu_seconds(text):
-    # ps TIME: [[H:]M:]S.cc
-    parts = text.strip().split(":")
     total = 0.0
-    for part in parts:
+    for part in text.strip().split(":"):
         total = total * 60 + float(part)
     return total
 
 
-def process_tree_cpu(root_pid):
-    """Cumulative CPU seconds of root_pid plus all descendants."""
-    out = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,time="], capture_output=True,
+def process_table():
+    out = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,rss=,time="], capture_output=True,
                          text=True, timeout=10).stdout
     rows, kids = {}, {}
     for line in out.splitlines():
         try:
-            pid, ppid, t = line.split(None, 2)
-            rows[int(pid)] = _cpu_seconds(t)
+            pid, ppid, rss, t = line.split(None, 3)
+            rows[int(pid)] = (_cpu_seconds(t), int(rss))
             kids.setdefault(int(ppid), []).append(int(pid))
         except ValueError:
             continue
-    total, stack, seen = 0.0, [root_pid], set()
+    return rows, kids
+
+
+def tree_stats(table, root_pid):
+    """(cumulative cpu seconds, rss MB, process count) of root_pid + descendants."""
+    rows, kids = table
+    cpu, rss, stack, seen = 0.0, 0, [root_pid], set()
     while stack:
         pid = stack.pop()
         if pid in seen:
             continue
         seen.add(pid)
-        total += rows.get(pid, 0.0)
+        c, r = rows.get(pid, (0.0, 0))
+        cpu, rss = cpu + c, rss + r
         stack.extend(kids.get(pid, []))
-    return total, len(seen)
+    return cpu, round(rss / 1024.0, 1), len(seen)
+
+
+def system_cpu_pct():
+    """Whole-machine CPU use as percent of one core (sum over all processes)."""
+    out = subprocess.run(["ps", "-A", "-o", "%cpu="], capture_output=True, text=True, timeout=10).stdout
+    return round(sum(float(x) for x in out.split() if x.replace(".", "", 1).isdigit()), 1)
+
+
+def gpu_util_pct():
+    out = subprocess.run("ioreg -c IOAccelerator | grep -o '\"Device Utilization %\"=[0-9]*' | head -1",
+                         shell=True, capture_output=True, text=True, timeout=10).stdout
+    return int(out.split("=")[1]) if "=" in out else None
+
+
+def swapouts():
+    out = subprocess.run(["vm_stat"], capture_output=True, text=True, timeout=10).stdout
+    for line in out.splitlines():
+        if line.startswith("Swapouts"):
+            return int(line.split(":")[1].strip(" ."))
+    return None
 
 
 # ---------------------------------------------------------------------- bench
-def reserve_bench(seconds):
-    """Atomically claim the single bench slot; None when one is already running."""
+def reserve_bench(ids, seconds):
+    """Atomically claim the single host-wide bench slot; None when one runs."""
     with LOCK:
-        if (RUN["bench"] or {}).get("state") == "running":
+        if (HOST["bench"] or {}).get("state") == "running":
             return None
-        RUN["bench"] = {"state": "running", "seconds": seconds, "started_at": time.time(),
-                        "samples": []}
-        return RUN["bench"]
+        HOST["bench"] = {"state": "running", "streams": list(ids), "seconds": seconds,
+                         "started_at": time.time(), "samples": []}
+        return HOST["bench"]
 
 
-def run_bench(seconds, bench=None):
-    bench = bench or reserve_bench(seconds)
-    if bench is None:
-        return
-    STATS.reset()
+def _pct(part, whole):
+    return round(100.0 * part / whole, 3) if whole else None
+
+
+def run_bench(ids, seconds, bench):
+    """Concurrent local-recording bench of the named streams: no stream key, no
+    RTMP. Reports each stream's numbers plus system-wide CPU, GPU, RSS and
+    swapout delta."""
+    ss = [get_stream(i) for i in ids]
+    for s in ss:
+        s.stats.reset()
     try:
-        if not read_text(p("secrets", "office.key")):
-            raise RuntimeError("office key is not on the host")
-        start_obs()
-        ws = connect_ws()
-        ensure_scene(ws)
-        RUN["last_error"] = ""
-        os.makedirs(p("bench"), exist_ok=True)
-        ws.request("SetRecordDirectory", {"recordDirectory": p("bench")})
-        time.sleep(8)  # let the browser source load and the page settle
-        ws.request("StartRecord")
+        for s in ss:
+            if not s.has_page_key():
+                raise RuntimeError("stream %s has no page key on the host" % s.id)
+            s.desired = "bench"
+        if len(ss) > settings()["max_streams"]:
+            raise RuntimeError("bench of %d streams exceeds max_streams %d" % (
+                len(ss), settings()["max_streams"]))
+        for s in ss:
+            bring_up(s)
+            if not s.alive() or s.ws is None:
+                raise RuntimeError("stream %s did not come up: %s" % (s.id, s.last_error))
+            os.makedirs(s.p("bench"), exist_ok=True)
+            s.ws.request("SetRecordDirectory", {"recordDirectory": s.p("bench")})
+        time.sleep(8)  # let the browser sources load and the pages settle
+        for s in ss:
+            s.stats.reset()
+        swap0, gpu_idle = swapouts(), gpu_util_pct()
+        first = {s.id: s.ws.request("GetStats") for s in ss}
+        for s in ss:
+            s.ws.request("StartRecord")
         time.sleep(1)
-        if not ws.request("GetRecordStatus").get("outputActive"):
-            raise RuntimeError("recording did not start (see obs-stdout.log)")
+        for s in ss:
+            if not s.ws.request("GetRecordStatus").get("outputActive"):
+                raise RuntimeError("recording did not start for %s (see its obs-stdout.log)" % s.id)
         t0 = time.time()
-        pid = RUN["proc"].pid
-        cpu0, _ = process_tree_cpu(pid)
-        prev_cpu, prev_t = cpu0, t0
-        first = ws.request("GetStats")
+        table = process_table()
+        cpu0 = {s.id: tree_stats(table, s.pid)[0] for s in ss}
+        prev, prev_t = dict(cpu0), t0
         while time.time() - t0 < seconds:
             time.sleep(5)
-            st = ws.request("GetStats")
-            cpu, nproc = process_tree_cpu(pid)
-            now = time.time()
-            bench["samples"].append({
-                "t": round(now - t0, 1), "active_fps": st.get("activeFps"),
-                "cpu_tree_pct": round((cpu - prev_cpu) / max(now - prev_t, 0.1) * 100, 1),
-                "procs": nproc, "page": STATS.snapshot(window=10)})
-            prev_cpu, prev_t = cpu, now
-        last = ws.request("GetStats")
-        cpu_end, _ = process_tree_cpu(pid)
-        rec = ws.request("StopRecord")
-        elapsed = time.time() - t0
-        rendered = last.get("renderTotalFrames", 0) - first.get("renderTotalFrames", 0)
-        skipped = last.get("renderSkippedFrames", 0) - first.get("renderSkippedFrames", 0)
-        out_total = last.get("outputTotalFrames", 0) - first.get("outputTotalFrames", 0)
-        out_skip = last.get("outputSkippedFrames", 0) - first.get("outputSkippedFrames", 0)
-        fps = [s["active_fps"] for s in bench["samples"] if s["active_fps"] is not None]
-        cpus = [s["cpu_tree_pct"] for s in bench["samples"]]
-        page = STATS.snapshot(window=seconds)
-        if not page["page_reports"]:
-            raise RuntimeError("no page telemetry during the recording (%s)" % (
-                page["last_error"] or "the Office page never reported"))
+            now, table = time.time(), process_table()
+            row = {"t": round(now - t0, 1), "gpu_pct": gpu_util_pct(), "system_cpu_pct": system_cpu_pct()}
+            for s in ss:
+                cpu, rss, nproc = tree_stats(table, s.pid)
+                row[s.id] = {"active_fps": s.ws.request("GetStats").get("activeFps"),
+                             "cpu_tree_pct": round((cpu - prev[s.id]) / max(now - prev_t, 0.1) * 100, 1),
+                             "rss_mb": rss, "procs": nproc, "page": s.stats.snapshot(window=10)}
+                prev[s.id] = cpu
+            prev_t = now
+            bench["samples"].append(row)
+        elapsed, table = time.time() - t0, process_table()
+        per = {}
+        for s in ss:
+            last = s.ws.request("GetStats")
+            cpu_end, rss_end, _ = tree_stats(table, s.pid)
+            rec = s.ws.request("StopRecord")
+            f = first[s.id]
+            d = {k: last.get(k, 0) - f.get(k, 0) for k in (
+                "renderTotalFrames", "renderSkippedFrames", "outputTotalFrames", "outputSkippedFrames")}
+            fps = [r[s.id]["active_fps"] for r in bench["samples"] if r[s.id]["active_fps"] is not None]
+            cpus = [r[s.id]["cpu_tree_pct"] for r in bench["samples"]]
+            page = s.stats.snapshot(window=seconds)
+            if not page["page_reports"]:
+                raise RuntimeError("no page telemetry for %s during the recording (%s)" % (
+                    s.id, page["last_error"] or "the page never reported"))
+            per[s.id] = {
+                "renderer": page["renderer"], "page_fps_avg": page["page_fps"],
+                "page_fps_min": page["page_fps_min"], "page_reports": page["page_reports"],
+                "obs_fps_avg": round(sum(fps) / len(fps), 2) if fps else None,
+                "obs_fps_min": min(fps) if fps else None,
+                "render_skipped_pct": _pct(d["renderSkippedFrames"], d["renderTotalFrames"]),
+                "encoder_skipped_pct": _pct(d["outputSkippedFrames"], d["outputTotalFrames"]),
+                "render_frames": d["renderTotalFrames"], "output_frames": d["outputTotalFrames"],
+                "cpu_tree_avg_pct": round((cpu_end - cpu0[s.id]) / max(elapsed, 0.1) * 100, 1),
+                "cpu_tree_peak_pct": max(cpus) if cpus else None,
+                "rss_mb_peak": max(r[s.id]["rss_mb"] for r in bench["samples"]) if bench["samples"] else rss_end,
+                "record_path": rec.get("outputPath")}
+        gpus = [r["gpu_pct"] for r in bench["samples"] if r["gpu_pct"] is not None]
+        sysc = [r["system_cpu_pct"] for r in bench["samples"]]
+        swap1 = swapouts()
         bench.update({
-            "state": "done", "elapsed_s": round(elapsed, 1),
-            "renderer": page["renderer"], "page_fps_avg": page["page_fps"],
-            "page_fps_min": page["page_fps_min"], "page_reports": page["page_reports"],
-            "obs_fps_avg": round(sum(fps) / len(fps), 2) if fps else None,
-            "obs_fps_min": min(fps) if fps else None,
-            "render_skipped_pct": round(100.0 * skipped / rendered, 3) if rendered else None,
-            "encoder_skipped_pct": round(100.0 * out_skip / out_total, 3) if out_total else None,
-            "render_frames": rendered, "output_frames": out_total,
-            "cpu_tree_avg_pct": round((cpu_end - cpu0) / max(elapsed, 0.1) * 100, 1),
-            "cpu_tree_peak_pct": max(cpus) if cpus else None,
-            "record_path": rec.get("outputPath"), "finished_at": time.time()})
+            "state": "done", "elapsed_s": round(elapsed, 1), "per_stream": per,
+            "system": {"cpu_pct_avg": round(sum(sysc) / len(sysc), 1) if sysc else None,
+                       "cpu_pct_peak": max(sysc) if sysc else None, "gpu_idle_pct": gpu_idle,
+                       "gpu_pct_avg": round(sum(gpus) / len(gpus), 1) if gpus else None,
+                       "gpu_pct_peak": max(gpus) if gpus else None,
+                       "rss_mb_total_peak": max((sum(r[s.id]["rss_mb"] for s in ss)
+                                                 for r in bench["samples"]), default=None),
+                       "swapouts_delta": (swap1 - swap0) if None not in (swap0, swap1) else None},
+            "finished_at": time.time()})
     except Exception as e:  # noqa: BLE001 - reported verbatim in the result
         bench.update({"state": "failed", "error": str(e)[:400], "finished_at": time.time()})
         log("bench failed: %s" % e)
     atomic_json(p("bench.json"), bench)
-    RUN["desired"] = "stopped"
-    stop_obs()
-
-
-def screenshot():
-    ws = ws_or_none()
-    if ws is None:
-        raise RuntimeError("OBS is not running")
-    cfg = settings()
-    data = ws.request("GetSourceScreenshot", {
-        "sourceName": SCENE, "imageFormat": "png",
-        "imageWidth": cfg["width"], "imageHeight": cfg["height"]})
-    raw = data["imageData"].split(",", 1)[1]
-    os.makedirs(p("shots"), exist_ok=True)
-    path = p("shots", "shot-%d.png" % int(time.time()))
-    with open(path, "wb") as f:
-        f.write(base64.b64decode(raw))
-    return path
+    for s in ss:
+        s.desired = "stopped"
+        s.stop_obs()
 
 
 # ------------------------------------------------------------------ state file
@@ -402,36 +359,37 @@ def current_state():
             inst = json.load(f)
     except (OSError, ValueError):
         pass
+    snaps = {sid: s.snapshot() for sid, s in sorted(STREAMS.items())}
     if not os.access(OBS_BIN, os.X_OK):
         state = "installing" if inst.get("phase") not in (None, "installed", "failed") else "not_installed"
         if inst.get("phase") == "failed":
             state = "setup_error"
-    elif RUN["desired"] == "stopped" and not obs_running():
-        state = "stopped"
-    elif not obs_running():
+    elif any(v["state"] == "running" for v in snaps.values()):
+        state = "running"
+    elif any(v["state"] == "starting" for v in snaps.values()):
         state = "starting"
     else:
-        state = "running"
-    bench = RUN["bench"] or {}
-    return {"state": state, "updated_at": int(time.time()), "pid": os.getpid(),
-            "obs": {"running": obs_running(), "restarts": RUN["restarts"],
-                    "uptime_s": int(time.time() - RUN["started_at"]) if obs_running() else 0},
-            "page": STATS.snapshot(), "install": inst,
-            "bench": {"state": bench.get("state")} if bench else None,
-            "error": RUN["last_error"] or inst.get("error") or ""}
+        state = "stopped"
+    bench = HOST["bench"] or {}
+    errors = [("%s: %s" % (sid, v["error"])) for sid, v in snaps.items() if v["error"]]
+    return {"state": state, "agent_version": AGENT_VERSION, "updated_at": int(time.time()),
+            "pid": os.getpid(), "streams": snaps, "install": inst,
+            "bench": {"state": bench.get("state"), "streams": bench.get("streams")} if bench else None,
+            "error": "; ".join(errors)[:300] or inst.get("error") or ""}
 
 
 def supervisor():
     last_state = 0.0
     while True:
         try:
-            with LOCK:
-                if RUN["desired"] in ("running", "bench") and not obs_running() and \
-                        os.access(OBS_BIN, os.X_OK):
-                    if RUN["proc"] is not None:
-                        RUN["restarts"] += 1
-                        log("OBS died (rc=%s), restarting" % RUN["proc"].poll())
-                    threading.Thread(target=bring_up, daemon=True).start()
+            for s in list(STREAMS.values()):
+                with s.lock:
+                    if s.desired in ("running", "bench") and not s.alive() and s.bound \
+                            and not s.bringing_up and os.access(OBS_BIN, os.X_OK):
+                        if s.pid:
+                            s.restarts += 1
+                            log("stream %s: OBS died, restarting" % s.id)
+                        threading.Thread(target=bring_up, args=(s,), daemon=True).start()
             if time.time() - last_state >= STATE_EVERY_S:
                 atomic_json(p("state.json"), current_state())
                 last_state = time.time()
@@ -441,6 +399,14 @@ def supervisor():
 
 
 # ---------------------------------------------------------------- control API
+def split_path(path):
+    """('/streams/<id>/obs/start' -> ('<id>', '/obs/start')), else (None, path)."""
+    parts = path.split("?")[0].strip("/").split("/")
+    if len(parts) >= 2 and parts[0] == "streams":
+        return parts[1], "/" + "/".join(parts[2:])
+    return None, "/" + "/".join(parts)
+
+
 class Control(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -462,45 +428,93 @@ class Control(BaseHTTPRequestHandler):
         self._reply(401, {"error": "bad token"})
         return False
 
-    def do_GET(self):
-        if not self._auth():
-            return
-        if self.path == "/state":
-            return self._reply(200, current_state())
-        if self.path == "/bench":
-            return self._reply(200, RUN["bench"] or {"state": "none"})
+    def _dispatch(self, method, body):
+        sid, sub = split_path(self.path)
+        if sid is None:
+            return self._host(method, sub, body)
+        if not streams_mod.valid_id(sid):
+            return self._reply(400, {"error": "bad stream id"})
+        if sub == "/" and method == "PUT":
+            body = dict(body, id=sid)
+            s = add_stream(body)
+            return self._reply(200, {"ok": True, "stream": s.snapshot()})
+        if sub == "/" and method == "DELETE":
+            remove_stream(sid)
+            return self._reply(200, {"ok": True})
+        s = get_stream(sid)
+        if sub == "/" and method == "GET":
+            return self._reply(200, dict(s.snapshot(), config=s.cfg))
+        if method == "GET" and sub == "/state":
+            return self._reply(200, s.snapshot())
+        if method == "POST" and sub == "/obs/start":
+            s.desired = "running"
+            threading.Thread(target=bring_up, args=(s,), daemon=True).start()
+            return self._reply(202, {"ok": True})
+        if method == "POST" and sub == "/obs/stop":
+            s.desired = "stopped"
+            s.stop_obs()
+            return self._reply(200, {"ok": True})
+        if method == "POST" and sub == "/screenshot":
+            return self._reply(200, {"path": s.screenshot()})
+        if method == "POST" and sub == "/bench/start":
+            return self._bench([sid] + [i for i in body.get("with", []) if i != sid], body)
         self._reply(404, {"error": "not found"})
 
-    def do_POST(self):
+    def _bench(self, ids, body):
+        for i in ids:
+            get_stream(i)
+        seconds = max(10, min(int(body.get("seconds", 120)), 600))
+        bench = reserve_bench(ids, seconds)
+        if bench is None:
+            return self._reply(409, {"error": "bench already running"})
+        threading.Thread(target=run_bench, args=(ids, seconds, bench), daemon=True).start()
+        self._reply(202, {"ok": True, "streams": ids, "seconds": seconds})
+
+    def _host(self, method, path, body):
+        if method == "GET" and path == "/state":
+            return self._reply(200, current_state())
+        if method == "GET" and path == "/streams":
+            return self._reply(200, {"streams": {sid: dict(s.snapshot(), config=s.cfg)
+                                                 for sid, s in sorted(STREAMS.items())}})
+        if method == "POST" and path == "/settings":
+            cfg = settings()
+            ms = body.get("max_streams")
+            if not isinstance(ms, int) or isinstance(ms, bool) or not 1 <= ms <= streams_mod.MAX_SLOTS:
+                raise ValueError("max_streams must be 1-%d" % streams_mod.MAX_SLOTS)
+            cfg["max_streams"] = ms
+            atomic_json(p("agent.json"), cfg)
+            return self._reply(200, {"ok": True, "max_streams": ms})
+        if method == "GET" and path == "/bench":
+            return self._reply(200, HOST["bench"] or {"state": "none"})
+        if method == "POST" and path == "/bench/start":
+            return self._bench(list(body.get("streams") or []), body)
+        self._reply(404, {"error": "not found"})
+
+    def _handle(self, method):
         if not self._auth():
             return
         length = int(self.headers.get("Content-Length") or 0)
         try:
-            body = json.loads(self.rfile.read(length) or b"{}")
-        except ValueError:
-            return self._reply(400, {"error": "bad json"})
-        try:
-            if self.path == "/obs/start":
-                RUN["desired"] = "running"
-                threading.Thread(target=bring_up, daemon=True).start()
-                return self._reply(202, {"ok": True})
-            if self.path == "/obs/stop":
-                RUN["desired"] = "stopped"
-                stop_obs()
-                return self._reply(200, {"ok": True})
-            if self.path == "/bench/start":
-                seconds = max(10, min(int(body.get("seconds", 120)), 600))
-                bench = reserve_bench(seconds)
-                if bench is None:
-                    return self._reply(409, {"error": "bench already running"})
-                RUN["desired"] = "bench"
-                threading.Thread(target=run_bench, args=(seconds, bench), daemon=True).start()
-                return self._reply(202, {"ok": True, "seconds": seconds})
-            if self.path == "/screenshot":
-                return self._reply(200, {"path": screenshot()})
+            body = json.loads(self.rfile.read(length) or b"{}") if method != "GET" else {}
+            self._dispatch(method, body)
+        except ValueError as e:
+            self._reply(400, {"error": str(e)[:300]})
+        except KeyError as e:
+            self._reply(404, {"error": "unknown stream %s" % e})
         except Exception as e:  # noqa: BLE001
-            return self._reply(500, {"error": str(e)[:300]})
-        self._reply(404, {"error": "not found"})
+            self._reply(500, {"error": str(e)[:300]})
+
+    def do_GET(self):
+        self._handle("GET")
+
+    def do_POST(self):
+        self._handle("POST")
+
+    def do_PUT(self):
+        self._handle("PUT")
+
+    def do_DELETE(self):
+        self._handle("DELETE")
 
 
 def main():
@@ -508,21 +522,19 @@ def main():
     os.makedirs(p("secrets"), mode=0o700, exist_ok=True)
     os.chmod(ROOT, 0o700)
     control_token()
-    cfg = settings()
-
-    def key():
-        return read_text(p("secrets", "office.key"))
-
-    relay_srv = relay.make_relay(STATS, cfg["office_base"], key, RELAY_PORT)
-    page = "http://127.0.0.1:%d%s" % (RELAY_PORT, OFFICE_PATH)
-    shell_srv = relay.make_shell(STATS, page, SHELL_PORT)
+    load_streams()
     ctl = ThreadingHTTPServer(("127.0.0.1", CONTROL_PORT), Control)
-    for srv in (relay_srv, shell_srv, ctl):
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(target=ctl.serve_forever, daemon=True).start()
     threading.Thread(target=supervisor, daemon=True).start()
-    log("agent up pid=%d ports control=%d shell=%d relay=%d" % (
-        os.getpid(), CONTROL_PORT, SHELL_PORT, RELAY_PORT))
-    signal.signal(signal.SIGTERM, lambda *_: (stop_obs(), os._exit(0)))
+    log("agent up pid=%d version=%d control=%d streams=%s" % (
+        os.getpid(), AGENT_VERSION, CONTROL_PORT, sorted(STREAMS)))
+
+    def _term(*_):
+        # Leave OBS running: an agent restart must not drop a stream; the next
+        # agent adopts the process by its pid file.
+        os._exit(0)
+
+    signal.signal(signal.SIGTERM, _term)
     while True:
         time.sleep(3600)
 
