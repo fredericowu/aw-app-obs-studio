@@ -237,6 +237,9 @@ def start_stream(s, body):
             s.refusal = ("refusing to send to a real ingest without takeover=true: another streamer may "
                          "own this key and this app never stops it for you")
             raise ValueError(s.refusal)
+        b = HOST["bench"] or {}
+        if b.get("state") == "running" and s.id in b.get("streams", []):
+            raise ValueError("stream %s is part of a running bench: wait for it to finish" % s.id)
         clash = same_key_elsewhere(s)
         if clash:
             s.drop_session()
@@ -246,6 +249,7 @@ def start_stream(s, body):
             s.refusal = "max_streams (%d) reached" % settings()["max_streams"]
             raise ValueError(s.refusal)
         s.refusal, s.last_error = "", ""
+        s.reapply = True      # an explicit start re-applies the session to a running output
         s.streaming, s.takeover, s.server = True, takeover, server
         s.desired = "streaming"
         s.wd.reset(time.time())
@@ -258,10 +262,12 @@ def stop_stream(s):
         s.streaming, s.takeover, s.refusal = False, False, ""
         s.desired = "stopped"
         s.persist_desired()
-    s.stop_output()
-    time.sleep(1)
-    s.stop_obs()
-    s.live = None
+    try:
+        s.stop_output()
+        time.sleep(1)
+    finally:      # a hung websocket must never leave OBS (and the broadcast) running
+        s.stop_obs()
+        s.live = None
 
 
 def bring_up_and_stream(s):
@@ -449,10 +455,15 @@ def swapouts():
 
 # ---------------------------------------------------------------------- bench
 def reserve_bench(ids, seconds):
-    """Atomically claim the single host-wide bench slot; None when one runs."""
+    """Atomically claim the single host-wide bench slot; None when one runs.
+    Raises ValueError when a named stream is streaming: ownership of a stream's
+    OBS is decided under LOCK here and in start_stream, never in two places."""
     with LOCK:
         if (HOST["bench"] or {}).get("state") == "running":
             return None
+        for i in ids:
+            if getattr(STREAMS.get(i), "streaming", False):
+                raise ValueError("stream %s is streaming: a bench would take its OBS" % i)
         HOST["bench"] = {"state": "running", "streams": list(ids), "seconds": seconds,
                          "started_at": time.time(), "samples": []}
         return HOST["bench"]
@@ -733,10 +744,12 @@ class Control(BaseHTTPRequestHandler):
 
     def _bench(self, ids, body):
         for i in ids:
-            if get_stream(i).streaming:
-                return self._reply(409, {"error": "stream %s is streaming: a bench would take its OBS" % i})
+            get_stream(i)
         seconds = max(10, min(int(body.get("seconds", 120)), 600))
-        bench = reserve_bench(ids, seconds)
+        try:
+            bench = reserve_bench(ids, seconds)
+        except ValueError as e:
+            return self._reply(409, {"error": str(e)})
         if bench is None:
             return self._reply(409, {"error": "bench already running"})
         threading.Thread(target=run_bench, args=(ids, seconds, bench), daemon=True).start()

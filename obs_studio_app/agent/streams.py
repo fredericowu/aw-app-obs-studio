@@ -138,6 +138,8 @@ class Stream:
         self.live = None            # last watchdog observation of the output
         self.watch_busy = threading.Lock()
         self.baseline = None        # GetStats at output start, for skipped-frame deltas
+        self.applied = None         # fingerprint of the server+key OBS's output was started with
+        self.reapply = False        # an explicit start asked for the session to be re-applied
 
     # ----------------------------------------------------------- paths/secrets
     def p(self, *parts):
@@ -333,6 +335,7 @@ class Stream:
             self.ws = None
             self.wd.reset(self.started_at)
             self.live = None
+            self.applied = None
             self.log("stream %s: OBS started pid=%d" % (self.id, self.pid))
 
     def stop_obs(self, timeout=15):
@@ -434,16 +437,31 @@ class Stream:
             "streamServiceSettings": {"server": server, "key": self.key(), "use_auth": False}})
 
     def start_output(self):
-        """Point OBS at the session's ingest and start the output. Idempotent."""
+        """Point OBS at the session's ingest and start the output. Idempotent.
+        OBS refuses new service settings while the output runs, so a changed
+        session (a rotated key) stops the output first and only then applies
+        it: the output never claims settings it was not started with."""
         ws = self.ws_or_none()
         sess = self.read_session()
         if ws is None or sess is None:
             return False
         server = self.server or sess.get("server") or DEFAULT_SERVER
+        fp = hashlib.sha256(("%s\n%s" % (server, sess["key"])).encode()).hexdigest()
+        force, self.reapply = self.reapply, False
         try:
+            if ws.request("GetStreamStatus").get("outputActive"):
+                if self.applied == fp or (self.applied is None and not force):
+                    self.applied = fp       # an adopted OBS: trust what it was started with
+                    return True
+                ws.request("StopStream")
+                end = time.time() + 10
+                while ws.request("GetStreamStatus").get("outputActive"):
+                    if time.time() > end:
+                        raise obs_ws.ObsWsError("output did not stop to take the new session")
+                    time.sleep(0.5)
             self.apply_service(ws, server)
-            if not ws.request("GetStreamStatus").get("outputActive"):
-                ws.request("StartStream")
+            ws.request("StartStream")
+            self.applied = fp
             self.baseline = ws.request("GetStats")
             return True
         except obs_ws.ObsWsError as e:

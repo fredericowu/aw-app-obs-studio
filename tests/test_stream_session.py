@@ -230,6 +230,7 @@ def test_start_output_without_a_session_does_nothing(tmp_path, monkeypatch):
 def host_agent(tmp_path, monkeypatch):
     monkeypatch.setattr(agent, "ROOT", str(tmp_path))
     monkeypatch.setattr(agent, "STREAMS", {})
+    monkeypatch.setitem(agent.HOST, "bench", None)
     monkeypatch.setattr(agent, "settings", lambda: {"max_streams": 2})
     monkeypatch.setattr(agent, "bring_up_and_stream", lambda s: None)
     return agent
@@ -793,3 +794,76 @@ def test_cli_start_stop_verify_need_a_stream_and_pass_takeover_explicitly(monkey
     assert calls == [("POST", "/streams/office/start?takeover=false"),
                      ("POST", "/streams/office/start?takeover=true&rtmp_server=rtmps%3A%2F%2Fa%2Fb%20c"),
                      ("POST", "/streams/office/stop"), ("GET", "/streams/office/verify")]
+
+
+# ------------------------------------------------------------- review round 1
+def test_stop_kills_obs_even_when_the_websocket_hangs(host_agent, tmp_path, monkeypatch):
+    st = add(host_agent, tmp_path, "office", 0, KEY)
+    agent.start_stream(st, {})
+    killed = []
+
+    def hang():
+        raise TimeoutError("timed out")
+    monkeypatch.setattr(st, "stop_output", hang)
+    monkeypatch.setattr(st, "stop_obs", lambda *a: killed.append(1))
+    monkeypatch.setattr(agent.time, "sleep", lambda *_: None)
+    with pytest.raises(TimeoutError):
+        agent.stop_stream(st)
+    assert killed == [1] and not st.streaming and st.desired == "stopped"
+
+
+class OutputWs(FakeWs):
+    """Like OBS: service settings are refused while the output runs."""
+
+    def request(self, kind, data=None):
+        if kind == "SetStreamServiceSettings" and self.active:
+            raise obs_ws.ObsWsError("OutputRunning")
+        if kind == "SetStreamServiceSettings":
+            self.service = data["streamServiceSettings"]
+        return super().request(kind, data)
+
+
+def test_a_repeated_start_with_a_rotated_key_restarts_the_output_with_the_new_key(tmp_path, monkeypatch):
+    st = mk(tmp_path)
+    deliver(st)
+    st.ws = OutputWs()
+    monkeypatch.setattr(st, "alive", lambda: True)
+    monkeypatch.setattr(streams.time, "sleep", lambda *_: None)
+    assert st.start_output() and st.ws.service["key"] == KEY
+    st.ws.calls.clear()
+    assert st.start_output() and st.ws.calls == [("GetStreamStatus", None)]   # same session: untouched
+    deliver(st, OTHER_KEY)
+    st.reapply = True
+    assert st.start_output() is True
+    kinds = [c[0] for c in st.ws.calls]
+    assert kinds.index("StopStream") < kinds.index("SetStreamServiceSettings") < kinds.index("StartStream")
+    assert st.ws.service["key"] == OTHER_KEY and st.last_error == ""
+
+
+def test_an_adopted_output_is_trusted_unless_an_explicit_start_asks(tmp_path, monkeypatch):
+    st = mk(tmp_path)
+    deliver(st)
+    st.ws = OutputWs()
+    st.ws.active = True
+    monkeypatch.setattr(st, "alive", lambda: True)
+    monkeypatch.setattr(streams.time, "sleep", lambda *_: None)
+    assert st.start_output() and "StopStream" not in [c[0] for c in st.ws.calls]   # the watchdog path
+    st.applied = None
+    st.reapply = True
+    assert st.start_output() and "StopStream" in [c[0] for c in st.ws.calls]       # an explicit start
+
+
+def test_start_is_refused_while_the_stream_is_in_a_running_bench(host_agent, tmp_path):
+    st = add(host_agent, tmp_path, "office", 0, KEY)
+    assert agent.reserve_bench(["office"], 10) is not None
+    with pytest.raises(ValueError, match="running bench"):
+        agent.start_stream(st, {})
+    assert not st.streaming
+
+
+def test_a_bench_cannot_be_reserved_for_a_streaming_stream(host_agent, tmp_path):
+    st = add(host_agent, tmp_path, "office", 0, KEY)
+    agent.start_stream(st, {})
+    with pytest.raises(ValueError, match="streaming"):
+        agent.reserve_bench(["office"], 10)
+    assert (agent.HOST["bench"] or {}).get("state") != "running"
