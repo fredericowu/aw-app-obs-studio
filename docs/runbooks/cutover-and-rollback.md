@@ -1,0 +1,66 @@
+# Runbook: cutover to OBS, and rollback
+
+Moves one stream (Office first) from the container streamer (aw-app-browser-streamer,
+software render, 13 to 14 fps) to OBS on the Mac GPU. **One key, one encoder:** both
+must never send the same key at once. This is a go-live action on a public broadcast.
+It happens only on the owner's explicit go, one stream at a time. Radio is a later,
+separate go.
+
+No agent runs this runbook on its own initiative. Nothing in PR 4 or any test run
+performs it.
+
+## Preconditions (all must be true)
+
+- App at the released version that has `obs_start/stop/verify` (v0.5.0 or later),
+  and those tools callable through the gateway (the gateway tool list can lag after an
+  app update: check before relying on it).
+- Mac agent redeployed from that release (`obs_install`).
+- Stream registered (`docs/runbooks/add-a-stream.md`), key secret readable unattended,
+  `obs_status <stream>` clean (`stopped`, no `setup_error`, not `missing_on_host`).
+- A passing local bench on this Mac for the stream (`docs/measurements.md`).
+- Rehearsed start/verify/stop against a loopback sink with a dummy key.
+- Rollback path known (below) and the owner reachable.
+
+## Cutover (Office first, alone)
+
+1. **Ask first.** `ask_human` to the owner: stream id, broadcast, planned time, that
+   the container streamer will be stopped and the broadcast will gap for tens of
+   seconds. Proceed only on an explicit yes. Do not start, and do not stop anything,
+   while the question is pending.
+2. Record the current state (read-only): container streamer status
+   (`aw-workspace-cli browser-streamer status`), `obs_status office`.
+3. **Stop the container streamer, leave it installed.**
+   `aw-workspace-cli browser-streamer stop`. Do not uninstall it, do not stop the
+   podman machine, do not touch the personal channel or other streams.
+4. **Start OBS with takeover.** `obs_start stream=office takeover=true`
+   (CLI: `start office --takeover`). It returns at once; the key goes
+   vault -> plugin memory -> upload -> `session.json` 0600 -> OBS over loopback.
+5. **Verify.** Poll `obs_status office` until `sending` (about 25 s), then
+   `obs_verify office`. Require: process, websocket and page layers ok,
+   `key_matches_vault: true`, bytes advancing, fps about 30, skipped frames about 0.
+   Layer 4 (YouTube) is best effort: confirm on the YouTube side that the broadcast
+   shows live, ideally by the owner or a screenshot of the watch page. `obs_screenshot office`
+   should show the LIVE pill.
+6. Report to the owner, with the `obs_verify` output (it contains no key).
+7. Leave `autostart` off. Do not enable it as part of cutover.
+
+## Rollback (any step fails, or the owner says so)
+
+1. `obs_stop stream=office` (stops the output and that stream's OBS only).
+2. Restart the container streamer: `aw-workspace-cli browser-streamer start`, then
+   `... status` until it is `sending`.
+3. Tell the owner what failed, with `obs_verify` / `obs_status` output.
+
+Stopping OBS before starting the container streamer is required: never run both.
+Rollback never needs a reinstall; the container streamer stays installed throughout.
+If `obs_stop` does not return, the OBS process can be killed on the Mac by pid
+(the agent's per-stream state names it); the agent will not restart a stopped stream.
+
+## Known limits to say out loud
+
+- `sending` means bytes are going out, not that YouTube shows it live.
+- Expect a visible gap while the encoders swap. The reconnect after a drop is fast
+  (about 15 s) but is still a gap.
+- OBS keeps a copy of the stream key in its own config (`service.json`, inside the
+  stream's 0700 directory). Rotation order: vault, then `obs_start` re-delivers it.
+- obs-websocket exposure and the stale `last_error`: README, "Known limits".
