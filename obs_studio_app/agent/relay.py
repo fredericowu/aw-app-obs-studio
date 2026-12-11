@@ -154,7 +154,7 @@ def make_relay(stats, upstream_base, read_key, port):
             except (urllib.error.URLError, OSError) as e:
                 stats.record_upstream(0, "upstream unreachable: %s" % e)
                 return self._send(502, b"upstream unreachable")
-            stats.record_upstream(status)
+            stats.record_upstream(status, "upstream %s %s %s" % (status, method, self.path.split("?")[0][:80]) if status >= 400 else "")
             ctype = headers.get("Content-Type", "application/octet-stream")
             if "text/html" in ctype and status == 200:
                 data = inject_probe(data)

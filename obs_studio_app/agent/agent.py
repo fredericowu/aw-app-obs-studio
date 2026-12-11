@@ -295,9 +295,13 @@ def run_bench(seconds):
         ws = connect_ws()
         ensure_scene(ws)
         RUN["last_error"] = ""
+        os.makedirs(p("bench"), exist_ok=True)
         ws.request("SetRecordDirectory", {"recordDirectory": p("bench")})
         time.sleep(8)  # let the browser source load and the page settle
         ws.request("StartRecord")
+        time.sleep(1)
+        if not ws.request("GetRecordStatus").get("outputActive"):
+            raise RuntimeError("recording did not start (see obs-stdout.log)")
         t0 = time.time()
         pid = RUN["proc"].pid
         cpu0, _ = process_tree_cpu(pid)
