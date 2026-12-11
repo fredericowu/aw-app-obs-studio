@@ -1,0 +1,131 @@
+"""The stream registry: which streams exist, their page URL, video settings and
+the vault secret NAMES they use. Never a secret value. One JSON file in the
+app data dir behind an flock, managed by tools, not by config_schema.
+
+Slots are assigned at creation and persisted; they are never derived from list
+order, so removing one stream does not move another stream's ports.
+"""
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import json
+import os
+import re
+from urllib.parse import urlsplit
+
+STREAM_ID_RE = re.compile(r"^[a-z][a-z0-9-]{1,23}$")
+SECRET_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,80}$")
+MAX_SLOTS = 8
+VIDEO_KEYS = ("width", "height", "fps", "bitrate_kbps")
+
+
+class RegistryError(ValueError):
+    """A request the registry refuses; the message says why."""
+
+
+def data_dir(app_id: str = "obs-studio") -> str:
+    home = os.environ.get("AW_WORKSPACE_HOME") or os.path.join(
+        os.environ.get("AW_WORKSPACE_CONTAINER_DIR", "/opt/aw-workspace"), ".aw-workspace")
+    return os.path.join(home, "data", app_id)
+
+
+def valid_id(stream_id) -> bool:
+    return isinstance(stream_id, str) and bool(STREAM_ID_RE.match(stream_id))
+
+
+def require_id(stream_id) -> str:
+    if not valid_id(stream_id):
+        raise RegistryError("stream must be an id matching ^[a-z][a-z0-9-]{1,23}$")
+    return stream_id
+
+
+class Registry:
+    def __init__(self, directory: str | None = None) -> None:
+        self.dir = directory or data_dir()
+        self.path = os.path.join(self.dir, "streams.json")
+
+    @contextlib.contextmanager
+    def _locked(self):
+        os.makedirs(self.dir, exist_ok=True)
+        fd = os.open(os.path.join(self.dir, "streams.lock"), os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+
+    def _load(self) -> dict:
+        try:
+            with open(self.path, encoding="utf-8") as fh:
+                data = json.load(fh)
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError) as exc:
+            raise RegistryError(f"streams.json is unreadable: {exc}") from exc
+        streams = data.get("streams") if isinstance(data, dict) else None
+        if not isinstance(streams, dict):
+            raise RegistryError("streams.json is not an object with a streams map")
+        return streams
+
+    def _save(self, streams: dict) -> None:
+        tmp = self.path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"streams": streams}, fh, indent=1, sort_keys=True)
+        os.replace(tmp, self.path)
+
+    def list(self) -> dict:
+        with self._locked():
+            return self._load()
+
+    def get(self, stream_id: str) -> dict:
+        streams = self.list()
+        if stream_id not in streams:
+            raise RegistryError(f"unknown stream '{stream_id}'")
+        return streams[stream_id]
+
+    def add(self, spec: dict, max_streams: int) -> dict:
+        sid = require_id(spec.get("id"))
+        page_url = str(spec.get("page_url") or "")
+        parts = urlsplit(page_url)
+        if parts.scheme not in ("http", "https") or not parts.netloc:
+            raise RegistryError("page_url must be an http(s) URL")
+        entry: dict = {"id": sid, "page_url": page_url,
+                       "audio": spec.get("audio") if spec.get("audio") in ("off", "page") else "off",
+                       "autostart": bool(spec.get("autostart", False))}
+        for key in ("page_key_secret", "stream_key_secret", "youtube_broadcast_id"):
+            value = spec.get(key)
+            if value:
+                if key.endswith("_secret") and not SECRET_NAME_RE.match(str(value)):
+                    raise RegistryError(f"{key} must be a vault secret NAME, not a value")
+                entry[key] = str(value)
+        for key in VIDEO_KEYS:
+            value = spec.get(key)
+            if value is not None:
+                if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+                    raise RegistryError(f"{key} must be a positive integer")
+                entry[key] = value
+        with self._locked():
+            streams = self._load()
+            if sid in streams:
+                raise RegistryError(f"stream '{sid}' already exists")
+            if len(streams) >= max_streams:
+                raise RegistryError(
+                    f"max_streams is {max_streams}: raise it only with a passing concurrent bench")
+            used = {s.get("slot") for s in streams.values()}
+            free = [k for k in range(MAX_SLOTS) if k not in used]
+            if not free:
+                raise RegistryError("no free slot")
+            entry["slot"] = free[0]
+            streams[sid] = entry
+            self._save(streams)
+        return entry
+
+    def remove(self, stream_id: str) -> None:
+        with self._locked():
+            streams = self._load()
+            if stream_id not in streams:
+                raise RegistryError(f"unknown stream '{stream_id}'")
+            del streams[stream_id]
+            self._save(streams)

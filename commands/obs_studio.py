@@ -13,15 +13,22 @@ import urllib.request
 
 COMMAND = "obs-studio"
 DESCRIPTION = "install, benchmark and check the OBS YouTube streamer on the linked Mac"
-USAGE = """aw-workspace-cli obs-studio status [--json]
+USAGE = """aw-workspace-cli obs-studio status [<stream>] [--json]
 aw-workspace-cli obs-studio install
-aw-workspace-cli obs-studio bench [--seconds N] [--result]
-aw-workspace-cli obs-studio screenshot
+aw-workspace-cli obs-studio streams list
+aw-workspace-cli obs-studio streams add <stream> --page-url URL [--page-key-secret NAME]
+                                        [--stream-key-secret NAME] [--audio off|page]
+aw-workspace-cli obs-studio streams rm <stream>
+aw-workspace-cli obs-studio streams sync-secrets <stream>
+aw-workspace-cli obs-studio bench <stream> [--with a,b] [--seconds N]
+aw-workspace-cli obs-studio bench --result
+aw-workspace-cli obs-studio screenshot <stream>
 
-State is one of: host_offline, host_not_found, setup_error, not_installed,
-installing, stale, unreachable, stopped, starting, running. 'stopped' and
-'running' mean the agent and OBS are installed; they do not mean a stream is
-sending (later releases add the stream states).
+A stream id is required wherever a command acts on one stream; there is no
+default stream. State is one of: host_offline, host_not_found, setup_error,
+not_installed, installing, stale, unreachable, stopped, starting, running.
+'stopped' and 'running' mean the agent and OBS are installed; they do not mean
+a stream is sending (later releases add the stream states).
 """
 PREFIX = "/api/apps/obs-studio"
 
@@ -45,10 +52,14 @@ def _base() -> str:
             or f"http://127.0.0.1:{os.environ.get('AW_PORT', '9030')}").rstrip("/")
 
 
-def _call(method: str, path: str, timeout: int = 28) -> tuple[int, dict]:
+def _call(method: str, path: str, timeout: int = 28, body: dict | None = None) -> tuple[int, dict]:
     key = os.environ.get("AW_WORKSPACE_API_KEY") or _env_file_value("AW_WORKSPACE_API_KEY")
-    req = urllib.request.Request(_base() + PREFIX + path, method=method,
-                                 headers={"X-Api-Key": key} if key else {})
+    headers = {"X-Api-Key": key} if key else {}
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode()
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(_base() + PREFIX + path, method=method, headers=headers, data=data)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
             return resp.status, json.loads(resp.read() or b"{}")
@@ -61,24 +72,74 @@ def _call(method: str, path: str, timeout: int = 28) -> tuple[int, dict]:
 
 def _format(st: dict) -> str:
     keys = ("state", "remote_host_id", "os", "arch", "age_s", "error")
-    return "\n".join(f"{k + ':':14}{st[k]}" for k in keys if st.get(k) not in (None, ""))
+    lines = [f"{k + ':':14}{st[k]}" for k in keys if st.get(k) not in (None, "")]
+    for sid, entry in sorted((st.get("streams") or {}).items()):
+        extra = f"  {entry['error']}" if entry.get("error") else ""
+        lines.append(f"  stream {sid}: {entry.get('state')} (slot {entry.get('slot')}){extra}")
+    return "\n".join(lines)
+
+
+def _flag(rest: list[str], name: str) -> str | None:
+    return rest[rest.index(name) + 1] if name in rest and rest.index(name) + 1 < len(rest) else None
+
+
+def _need_stream(rest: list[str], verb: str) -> str | None:
+    if not rest or rest[0].startswith("-"):
+        print(f"obs-studio: {verb} requires a stream id (there is no default stream)", file=sys.stderr)
+        return None
+    return rest[0]
+
+
+def _show(code: int, out: dict) -> int:
+    print(json.dumps(out, indent=2))
+    return 0 if code == 200 and out.get("ok", True) else 1
 
 
 def _action(verb: str, rest: list[str]) -> int:
+    if verb == "install":
+        return _show(*_call("POST", "/install"))
     if verb == "bench" and "--result" in rest:
-        method, path = "GET", "/bench"
-    elif verb == "bench":
-        try:
-            seconds = int(rest[rest.index("--seconds") + 1]) if "--seconds" in rest else 120
-        except (IndexError, ValueError):
-            print("obs-studio: --seconds requires an integer", file=sys.stderr)
+        return _show(*_call("GET", "/bench"))
+    stream = _need_stream(rest, verb)
+    if stream is None:
+        return 2
+    if verb == "screenshot":
+        return _show(*_call("POST", f"/streams/{stream}/screenshot"))
+    try:
+        if "--seconds" in rest and _flag(rest, "--seconds") is None:
+            raise ValueError("missing value")
+        seconds = int(_flag(rest, "--seconds") or 120)
+    except ValueError:
+        print("obs-studio: --seconds requires an integer", file=sys.stderr)
+        return 2
+    with_streams = _flag(rest, "--with") or ""
+    return _show(*_call("POST", f"/streams/{stream}/bench?seconds={seconds}&with_streams={with_streams}"))
+
+
+def _streams(rest: list[str]) -> int:
+    sub = rest[0] if rest else "list"
+    if sub == "list":
+        return _show(*_call("GET", "/streams"))
+    stream = _need_stream(rest[1:], f"streams {sub}")
+    if stream is None:
+        return 2
+    if sub == "rm":
+        return _show(*_call("DELETE", f"/streams/{stream}"))
+    if sub == "sync-secrets":
+        return _show(*_call("POST", f"/streams/{stream}/sync-secrets"))
+    if sub == "add":
+        page_url = _flag(rest, "--page-url")
+        if not page_url:
+            print("obs-studio: streams add requires --page-url", file=sys.stderr)
             return 2
-        method, path = "POST", f"/bench?seconds={seconds}"
-    else:
-        method, path = "POST", f"/{verb}"
-    code, out = _call(method, path)
-    print(json.dumps(out, indent=2))
-    return 0 if code == 200 and out.get("ok", True) else 1
+        spec = {"id": stream, "page_url": page_url}
+        for flag, key in (("--page-key-secret", "page_key_secret"),
+                          ("--stream-key-secret", "stream_key_secret"), ("--audio", "audio")):
+            if _flag(rest, flag):
+                spec[key] = _flag(rest, flag)
+        return _show(*_call("POST", "/streams", body=spec))
+    print(USAGE)
+    return 2
 
 
 def run(argv: list[str]) -> int:
@@ -87,12 +148,15 @@ def run(argv: list[str]) -> int:
     verb = args[0] if args else ""
     if verb in ("install", "bench", "screenshot"):
         return _action(verb, args[1:])
+    if verb == "streams":
+        return _streams(args[1:])
     if verb != "status":
         print(USAGE)
         return 0 if not args or verb in ("-h", "--help", "help") else 2
-    code, st = _call("GET", "/status")
+    stream = args[1] if len(args) > 1 and not args[1].startswith("-") else ""
+    code, st = _call("GET", "/status" + (f"?stream={stream}" if stream else ""))
     if code != 200:
-        print(f"obs-studio: status request failed ({code})", file=sys.stderr)
+        print(f"obs-studio: status request failed ({code}): {st.get('error', '')}", file=sys.stderr)
         return 1
     print(json.dumps(st, indent=2) if as_json else _format(st))
     return 0 if st.get("state") in ("stopped", "starting", "running", "sending") else 3

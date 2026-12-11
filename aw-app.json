@@ -33,7 +33,15 @@
     "mcp": {
       "reload_on_save": false,
       "provides": [
-        "obs_status"
+        "obs_status",
+        "obs_install",
+        "obs_stream_list",
+        "obs_stream_add",
+        "obs_stream_remove",
+        "obs_stream_reconcile",
+        "obs_stream_sync_secrets",
+        "obs_bench",
+        "obs_screenshot"
       ]
     }
   },
@@ -44,6 +52,13 @@
         "type": "string",
         "default": "",
         "description": "Id of the linked Mac that runs OBS, from 'aw-workspace-cli remote-hosts hosts'. Empty until you set it."
+      },
+      "max_streams": {
+        "type": "integer",
+        "default": 2,
+        "minimum": 1,
+        "maximum": 8,
+        "description": "How many streams may exist and run at once. Raise it only with a passing concurrent bench for that many streams."
       }
     },
     "required": []

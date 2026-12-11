@@ -6,6 +6,7 @@ import json
 import os
 import socket
 import struct
+import threading
 import uuid
 
 
@@ -71,6 +72,7 @@ class ObsWs:
     def __init__(self, host="127.0.0.1", port=4455, password="", timeout=10.0):
         self.host, self.port, self.password, self.timeout = host, port, password, timeout
         self.sock = None
+        self._lock = threading.Lock()
 
     def connect(self):
         sock = socket.create_connection((self.host, self.port), timeout=self.timeout)
@@ -103,6 +105,12 @@ class ObsWs:
         return self
 
     def request(self, request_type, data=None):
+        # One request at a time per socket: replies are matched by reading the
+        # stream, so a second thread would swallow the first one's reply.
+        with self._lock:
+            return self._request(request_type, data)
+
+    def _request(self, request_type, data=None):
         rid = uuid.uuid4().hex
         body = {"requestType": request_type, "requestId": rid}
         if data:
