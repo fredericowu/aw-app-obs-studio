@@ -163,6 +163,8 @@ def test_shell_covers_until_the_page_reports():
     assert json.loads(urllib.request.urlopen(url).read())["cover"] is True
     st.record_report(30, "gpu", 0)
     assert json.loads(urllib.request.urlopen(url).read())["cover"] is False
+    html = urllib.request.urlopen(f"http://127.0.0.1:{srv.server_address[1]}/").read().decode()
+    assert 'src="http://127.0.0.1:1/p"' in html and "__PAGE__" not in html
 
 
 @pytest.mark.parametrize("text,secs", [("0:05.50", 5.5), ("1:02:03.00", 3723.0), ("12.25", 12.25)])

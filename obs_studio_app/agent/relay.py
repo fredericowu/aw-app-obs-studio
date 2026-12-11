@@ -38,7 +38,7 @@ SHELL_HTML = """<!doctype html><meta charset="utf-8"><title>aw-obs-shell</title>
 iframe{border:0;width:100vw;height:100vh;display:block}
 #cover{position:fixed;inset:0;background:#000;color:#9ab;font:28px sans-serif;
 display:none;align-items:center;justify-content:center}</style>
-<iframe id="f" src="%(page)s"></iframe><div id="cover">Reconnecting...</div>
+<iframe id="f" src="__PAGE__"></iframe><div id="cover">Reconnecting...</div>
 <script>
 setInterval(function(){fetch("/__aw/health").then(function(r){return r.json()}).then(function(h){
 document.getElementById("cover").style.display=h.cover?"flex":"none"}).catch(function(){})},3000);
@@ -176,7 +176,7 @@ def make_shell(stats, page_url, port, cover_after_s=45.0):
                 body = json.dumps({"cover": snap["page_reports"] == 0}).encode()
                 ctype = "application/json"
             else:
-                body = (SHELL_HTML % {"page": page_url}).encode()
+                body = (SHELL_HTML.replace("__PAGE__", page_url)).encode()
                 ctype = "text/html; charset=utf-8"
             self.send_response(200)
             self.send_header("Content-Type", ctype)
