@@ -32,6 +32,14 @@ performs it.
 3. **Stop the container streamer, leave it installed.**
    `aw-workspace-cli browser-streamer stop`. Do not uninstall it, do not stop the
    podman machine, do not touch the personal channel or other streams.
+   **Do not trust the command's "stopped".** It can report `stopped` with no error
+   while the encoder is still sending (the session delete and the container stop can
+   both fail silently). Confirm independently that the old encoder has exited before
+   step 4 (for example the streamer container/ffmpeg process is gone on its host, and
+   `browser-streamer status` is not `sending`). If you cannot confirm it, do not start OBS.
+   Also check the browser-streamer's `stream_autostart` setting and turn it off for
+   the duration: on a workspace restart its controller can bring the streamer back up
+   on the same key while OBS is sending.
 4. **Start OBS with takeover.** `obs_start stream=office takeover=true`
    (CLI: `start office --takeover`). It returns at once; the key goes
    vault -> plugin memory -> upload -> `session.json` 0600 -> OBS over loopback.
@@ -53,8 +61,13 @@ performs it.
 
 Stopping OBS before starting the container streamer is required: never run both.
 Rollback never needs a reinstall; the container streamer stays installed throughout.
-If `obs_stop` does not return, the OBS process can be killed on the Mac by pid
-(the agent's per-stream state names it); the agent will not restart a stopped stream.
+If `obs_stop` times out, do not start the container streamer yet. First verify on the
+Mac that the agent accepted the stop, cleared the stream's restart intent and stopped
+its OBS process (`obs_status <stream>` is `stopped`, no OBS process for that stream).
+If the stop never reached the agent, restore control (agent link) or disable
+supervision for that stream **before** terminating its OBS by pid: a pid kill while
+the stream still wants to stream makes the watchdog relaunch OBS, and restarting the
+container streamer then puts both encoders on one key.
 
 ## Known limits to say out loud
 

@@ -9,9 +9,12 @@ appear below.
 
 - `obs_status`: host state is `running`-capable (not `host_offline`,
   `not_installed`, `setup_error`).
-- Room: `max_streams` (app config, default 2) must exceed the current count.
-  Raising it needs a passing concurrent N-stream bench (step 6) with the table
-  posted on the card. Do not raise it on a guess; see `docs/measurements.md`.
+- Room: `max_streams` (app config, default 2) must exceed the current count, and the
+  Mac refuses a bench with more streams than the limit. To bench N+1 streams, raise
+  `max_streams` to N+1 **temporarily** for the bench (step 6), keeping no stream
+  running on a real ingest meanwhile. Keep the new value only if the concurrent
+  bench passes on every stream and the table is posted on the card; otherwise set
+  it back and remove the extra stream. See `docs/measurements.md`.
 - Slots are assigned at creation and persisted: stream `k` uses shell
   `47811+10k`, relay `47812+10k`, obs-websocket `4455+k`; control `47810` is shared.
 
@@ -22,7 +25,7 @@ Per stream, in Apps, Secrets (workspace `aw`):
 | Purpose | Naming (a convention, not enforced) | Needed for |
 |---|---|---|
 | YouTube stream key | `youtube_stream_key` (office), `youtube_stream_key_<id>` | `obs_start` |
-| Page read key (only if the page is authenticated) | `aw_office_live_key`, or a key of the page's own read-only scope | page load |
+| Page read key (**required** by the current relay and bench, even for a public page) | `aw_office_live_key`, or a key of the page's own read-only scope | page load and local bench |
 
 Rules:
 - **One key, one stream.** Two streams naming the same key secret are refused at
@@ -61,9 +64,11 @@ the Mac only (add it); `missing_on_host` means registry only: run
 ## 4. Look at it without going live
 
     aw-workspace-cli obs-studio bench radio --seconds 60
-    aw-workspace-cli obs-studio screenshot radio
 
-The bench records locally: no key, no RTMP.
+The bench records locally: no key, no RTMP. It is detached and stops OBS when it
+ends. For a screenshot, wait until `obs_status radio` shows OBS running, then run
+`aw-workspace-cli obs-studio screenshot radio` before the bench finishes (use a
+longer `--seconds` if needed); after the bench ends there is nothing to capture.
 
 ## 5. Test the start path safely (optional)
 
@@ -78,7 +83,7 @@ Against a loopback sink with a dummy key, never the real ingest:
 
     aw-workspace-cli obs-studio bench office --with radio --seconds 120
 
-Pass criteria, on **every** stream: WebGL renderer names Apple/Metal; page fps >= 29;
+(Needs the temporary `max_streams` from step 0.) Pass criteria, on **every** stream: WebGL renderer names Apple/Metal; page fps >= 29;
 OBS fps >= 29.5; render skipped < 1%; encoder skipped < 0.5%; OBS tree CPU < 200%.
 Also read system CPU, GPU Device Utilization, per-tree RSS and the swapout delta
 (RAM is the expected limit on a Mac that already swaps). Post the table on the
