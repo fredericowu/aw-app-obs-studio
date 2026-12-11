@@ -68,8 +68,12 @@ def _action(verb: str, rest: list[str]) -> int:
     if verb == "bench" and "--result" in rest:
         method, path = "GET", "/bench"
     elif verb == "bench":
-        seconds = rest[rest.index("--seconds") + 1] if "--seconds" in rest else "120"
-        method, path = "POST", f"/bench?seconds={int(seconds)}"
+        try:
+            seconds = int(rest[rest.index("--seconds") + 1]) if "--seconds" in rest else 120
+        except (IndexError, ValueError):
+            print("obs-studio: --seconds requires an integer", file=sys.stderr)
+            return 2
+        method, path = "POST", f"/bench?seconds={seconds}"
     else:
         method, path = "POST", f"/{verb}"
     code, out = _call(method, path)

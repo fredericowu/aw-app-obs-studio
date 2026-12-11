@@ -57,6 +57,11 @@ class Stats:
         self.last_ok = 0.0
         self.last_error = ""
 
+    def reset(self):
+        with self.lock:
+            self.reports, self.upstream = [], []
+            self.renderer, self.page_errors, self.last_ok, self.last_error = "", 0, 0.0, ""
+
     def record_report(self, fps, renderer, errors):
         with self.lock:
             self.reports.append((time.time(), float(fps)))
@@ -135,6 +140,28 @@ def make_relay(stats, upstream_base, read_key, port):
                 return self._send(200, PROBE_JS.encode(), "application/javascript")
             self._proxy("GET", None)
 
+        def _stream(self, resp):
+            """Forward an event stream line by line; drop the upstream when the
+            client goes away."""
+            stats.record_upstream(resp.status)
+            self.send_response(resp.status)
+            self.send_header("Content-Type", resp.headers.get("Content-Type"))
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+            try:
+                while True:
+                    line = resp.readline()
+                    if not line:
+                        break
+                    self.wfile.write(line)
+                    self.wfile.flush()
+            except OSError:
+                pass  # client disconnected or upstream timed out
+            finally:
+                resp.close()
+
         def _proxy(self, method, body):
             key = read_key()
             if not key:
@@ -148,6 +175,8 @@ def make_relay(stats, upstream_base, read_key, port):
                     req.add_header(h, self.headers[h])
             try:
                 resp = urllib.request.urlopen(req, timeout=30)
+                if "text/event-stream" in resp.headers.get("Content-Type", ""):
+                    return self._stream(resp)
                 status, headers, data = resp.status, resp.headers, resp.read()
             except urllib.error.HTTPError as e:
                 status, headers, data = e.code, e.headers, e.read()

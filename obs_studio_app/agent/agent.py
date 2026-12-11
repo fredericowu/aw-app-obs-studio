@@ -101,10 +101,25 @@ def control_token():
 
 
 # ---------------------------------------------------------------- OBS config
+def backup_user_obs_config():
+    """Keep a copy of any pre-existing OBS settings before the first overwrite,
+    so a Mac that already runs OBS for someone loses nothing."""
+    dest = p("backup-user-obs")
+    if os.path.exists(dest):
+        return
+    os.makedirs(dest, mode=0o700)
+    for rel in ("global.ini", "user.ini", os.path.join("plugin_config", "obs-websocket", "config.json")):
+        src = os.path.join(OBS_SUPPORT, rel)
+        if os.path.isfile(src):
+            shutil.copy2(src, os.path.join(dest, rel.replace(os.sep, "__")))
+    log("backed up pre-existing OBS settings to %s" % dest)
+
+
 def write_obs_config():
     """Pre-seed OBS so it starts with no wizard, no update prompt and the
     websocket enabled on loopback-auth. Files are the ones OBS 33.0.3 reads."""
     pw = ws_password()
+    backup_user_obs_config()
     os.makedirs(os.path.join(OBS_SUPPORT, "plugin_config", "obs-websocket"), exist_ok=True)
     atomic_json(os.path.join(OBS_SUPPORT, "plugin_config", "obs-websocket", "config.json"),
                 {"alerts_enabled": False, "auth_required": True, "first_load": False,
@@ -285,9 +300,21 @@ def process_tree_cpu(root_pid):
 
 
 # ---------------------------------------------------------------------- bench
-def run_bench(seconds):
-    bench = {"state": "running", "seconds": seconds, "started_at": time.time(), "samples": []}
-    RUN["bench"] = bench
+def reserve_bench(seconds):
+    """Atomically claim the single bench slot; None when one is already running."""
+    with LOCK:
+        if (RUN["bench"] or {}).get("state") == "running":
+            return None
+        RUN["bench"] = {"state": "running", "seconds": seconds, "started_at": time.time(),
+                        "samples": []}
+        return RUN["bench"]
+
+
+def run_bench(seconds, bench=None):
+    bench = bench or reserve_bench(seconds)
+    if bench is None:
+        return
+    STATS.reset()
     try:
         if not read_text(p("secrets", "office.key")):
             raise RuntimeError("office key is not on the host")
@@ -328,6 +355,9 @@ def run_bench(seconds):
         fps = [s["active_fps"] for s in bench["samples"] if s["active_fps"] is not None]
         cpus = [s["cpu_tree_pct"] for s in bench["samples"]]
         page = STATS.snapshot(window=seconds)
+        if not page["page_reports"]:
+            raise RuntimeError("no page telemetry during the recording (%s)" % (
+                page["last_error"] or "the Office page never reported"))
         bench.update({
             "state": "done", "elapsed_s": round(elapsed, 1),
             "renderer": page["renderer"], "page_fps_avg": page["page_fps"],
@@ -459,11 +489,12 @@ class Control(BaseHTTPRequestHandler):
                 stop_obs()
                 return self._reply(200, {"ok": True})
             if self.path == "/bench/start":
-                if (RUN["bench"] or {}).get("state") == "running":
-                    return self._reply(409, {"error": "bench already running"})
                 seconds = max(10, min(int(body.get("seconds", 120)), 600))
+                bench = reserve_bench(seconds)
+                if bench is None:
+                    return self._reply(409, {"error": "bench already running"})
                 RUN["desired"] = "bench"
-                threading.Thread(target=run_bench, args=(seconds,), daemon=True).start()
+                threading.Thread(target=run_bench, args=(seconds, bench), daemon=True).start()
                 return self._reply(202, {"ok": True, "seconds": seconds})
             if self.path == "/screenshot":
                 return self._reply(200, {"path": screenshot()})

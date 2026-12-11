@@ -19,3 +19,10 @@ def test_status(monkeypatch, capsys, state, rc):
 def test_status_http_failure(monkeypatch):
     monkeypatch.setattr(obs_studio, "_call", lambda m, p: (500, {}))
     assert obs_studio.run(["status"]) == 1
+
+
+@pytest.mark.parametrize("args", [["bench", "--seconds"], ["bench", "--seconds", "oops"]])
+def test_bench_bad_seconds_is_a_usage_error(args, capsys):
+    from commands import obs_studio
+    assert obs_studio.run(args) == 2
+    assert "--seconds requires an integer" in capsys.readouterr().err

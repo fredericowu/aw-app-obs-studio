@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import json
+import os
 import socket
 import sys
 import threading
@@ -209,3 +210,69 @@ def test_crash_sentinel_is_removed(tmp_path, monkeypatch):
     (tmp_path / ".sentinel" / "f").write_text("x")
     agent.clear_crash_sentinel()
     assert not (tmp_path / ".sentinel").exists()
+
+
+def test_bench_slot_is_reserved_atomically(monkeypatch):
+    monkeypatch.setitem(agent.RUN, "bench", None)
+    first = agent.reserve_bench(10)
+    assert first and first["state"] == "running"
+    assert agent.reserve_bench(10) is None
+    first["state"] = "done"
+    assert agent.reserve_bench(10) is not None
+
+
+def test_stats_reset_drops_old_telemetry():
+    st = relay.Stats()
+    st.record_report(30, "old-gpu", 0)
+    st.record_upstream(403, "upstream 403")
+    st.reset()
+    snap = st.snapshot()
+    assert snap["page_reports"] == 0 and snap["renderer"] == "" and snap["last_error"] == ""
+
+
+def test_user_obs_config_is_backed_up_once(tmp_path, monkeypatch):
+    monkeypatch.setattr(agent, "ROOT", str(tmp_path / "root"))
+    monkeypatch.setattr(agent, "OBS_SUPPORT", str(tmp_path / "support"))
+    os.makedirs(agent.ROOT)
+    os.makedirs(agent.OBS_SUPPORT)
+    (tmp_path / "support" / "global.ini").write_text("[General]\nMine=1\n")
+    agent.write_obs_config()
+    agent.write_obs_config()
+    saved = tmp_path / "root" / "backup-user-obs" / "global.ini"
+    assert "Mine=1" in saved.read_text()
+    assert "Mine=1" not in (tmp_path / "support" / "global.ini").read_text()
+
+
+def test_relay_streams_event_responses_incrementally():
+    import http.server
+    import socket
+
+    gate = threading.Event()
+
+    class Up(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *_a):
+            pass
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(b"data: one\n\n")
+            self.wfile.flush()
+            gate.wait(5)
+            self.wfile.write(b"data: two\n\n")
+
+    up = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Up)
+    threading.Thread(target=up.serve_forever, daemon=True).start()
+    srv = relay.make_relay(relay.Stats(), f"http://127.0.0.1:{up.server_address[1]}", lambda: "k", 0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    c = socket.create_connection(("127.0.0.1", srv.server_address[1]), timeout=3)
+    c.sendall(b"GET /events HTTP/1.1\r\nHost: x\r\n\r\n")
+    got = b""
+    while b"data: one" not in got:  # first event must arrive while upstream is still open
+        got += c.recv(4096)
+    gate.set()
+    c.close()
