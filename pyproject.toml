@@ -26,7 +26,10 @@ py-version = "3.11"
 
 [tool.coverage.run]
 source = ["obs_studio_app"]
-omit = ["*/__pycache__/*"]
+# agent/agent.py is the Mac-side runtime (launchd, OBS process, bench). Its
+# pure helpers are unit tested (tests/test_agent.py); the rest is exercised
+# live on the Mac and recorded in docs/measurements.md, not simulated here.
+omit = ["*/__pycache__/*", "*/agent/agent.py"]
 
 [tool.coverage.report]
 # Exemptions 1-4 from docs/standards/pipeline-testing.md §3 (glue,

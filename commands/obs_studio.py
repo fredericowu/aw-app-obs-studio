@@ -12,12 +12,16 @@ import urllib.error
 import urllib.request
 
 COMMAND = "obs-studio"
-DESCRIPTION = "status of the OBS YouTube streamer on the linked Mac"
+DESCRIPTION = "install, benchmark and check the OBS YouTube streamer on the linked Mac"
 USAGE = """aw-workspace-cli obs-studio status [--json]
+aw-workspace-cli obs-studio install
+aw-workspace-cli obs-studio bench [--seconds N] [--result]
+aw-workspace-cli obs-studio screenshot
 
 State is one of: host_offline, host_not_found, setup_error, not_installed,
-installing, stale, unreachable, installed. 'installed' does not mean the
-stream is sending (later releases add the stream states).
+installing, stale, unreachable, stopped, starting, running. 'stopped' and
+'running' mean the agent and OBS are installed; they do not mean a stream is
+sending (later releases add the stream states).
 """
 PREFIX = "/api/apps/obs-studio"
 
@@ -41,12 +45,12 @@ def _base() -> str:
             or f"http://127.0.0.1:{os.environ.get('AW_PORT', '9030')}").rstrip("/")
 
 
-def _call(method: str, path: str) -> tuple[int, dict]:
+def _call(method: str, path: str, timeout: int = 28) -> tuple[int, dict]:
     key = os.environ.get("AW_WORKSPACE_API_KEY") or _env_file_value("AW_WORKSPACE_API_KEY")
     req = urllib.request.Request(_base() + PREFIX + path, method=method,
                                  headers={"X-Api-Key": key} if key else {})
     try:
-        with urllib.request.urlopen(req, timeout=25) as resp:  # noqa: S310
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
             return resp.status, json.loads(resp.read() or b"{}")
     except urllib.error.HTTPError as exc:
         try:
@@ -60,15 +64,35 @@ def _format(st: dict) -> str:
     return "\n".join(f"{k + ':':14}{st[k]}" for k in keys if st.get(k) not in (None, ""))
 
 
+def _action(verb: str, rest: list[str]) -> int:
+    if verb == "bench" and "--result" in rest:
+        method, path = "GET", "/bench"
+    elif verb == "bench":
+        try:
+            seconds = int(rest[rest.index("--seconds") + 1]) if "--seconds" in rest else 120
+        except (IndexError, ValueError):
+            print("obs-studio: --seconds requires an integer", file=sys.stderr)
+            return 2
+        method, path = "POST", f"/bench?seconds={seconds}"
+    else:
+        method, path = "POST", f"/{verb}"
+    code, out = _call(method, path)
+    print(json.dumps(out, indent=2))
+    return 0 if code == 200 and out.get("ok", True) else 1
+
+
 def run(argv: list[str]) -> int:
     args = [a for a in argv if a != "--json"]
     as_json = "--json" in argv
-    if not args or args[0] != "status":
+    verb = args[0] if args else ""
+    if verb in ("install", "bench", "screenshot"):
+        return _action(verb, args[1:])
+    if verb != "status":
         print(USAGE)
-        return 0 if not args or args[0] in ("-h", "--help", "help") else 2
+        return 0 if not args or verb in ("-h", "--help", "help") else 2
     code, st = _call("GET", "/status")
     if code != 200:
         print(f"obs-studio: status request failed ({code})", file=sys.stderr)
         return 1
     print(json.dumps(st, indent=2) if as_json else _format(st))
-    return 0 if st.get("state") in ("installed", "sending") else 3
+    return 0 if st.get("state") in ("stopped", "starting", "running", "sending") else 3
