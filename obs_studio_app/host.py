@@ -26,7 +26,7 @@ OBS_SHA256 = "92212873b6f84c54285203cac3f846590ac00dfad76b312cf266100ff5edf0c8"
 
 LABEL = "com.aw.obs-studio-agent"
 AGENT_SRC = pathlib.Path(__file__).parent / "agent"
-AGENT_FILES = ("agent.py", "streams.py", "relay.py", "obs_ws.py")
+AGENT_FILES = ("agent.py", "streams.py", "relay.py", "obs_ws.py", "watchdog.py")
 CONTROL = "http://127.0.0.1:47810"
 CALL_TIMEOUT_S = 25
 
@@ -147,6 +147,54 @@ def sync_page_key(stream_id: str, value: str, host_override: str | None = None) 
             pass
     _exec(f"chmod 600 {shlex.quote(dest)}", host_override, 15)
     return {"ok": True, "stream": sid}
+
+
+def sync_stream_key(stream_id: str, key: str, server: str, host_override: str | None = None) -> dict:
+    """Deliver the stream key as ``session.json`` (0600, inside the 0700 stream
+    dir). The key only ever travels in the upload body: never in an exec
+    command string, so never in ``ps`` or an echoed command line."""
+    sid = registry.require_id(stream_id)
+    if not key or len(key) > 512 or any(c.isspace() for c in key):
+        raise AgentError("stream key looks malformed")
+    home = _exec("echo $HOME", host_override, 15).strip()
+    dest = f"{home}/.aw-obs-studio/streams/{sid}/secrets/session.json"
+    fd, path = tempfile.mkstemp(suffix=".json")
+    try:
+        os.write(fd, json.dumps({"server": server, "key": key}).encode())
+        os.close(fd)
+        os.chmod(path, 0o600)
+        remote_host.upload(path, dest, host_override=host_override)
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+    _exec(f"chmod 600 {shlex.quote(dest)}", host_override, 15)
+    return {"ok": True, "stream": sid}
+
+
+def stream_start(stream_id: str, takeover: bool, server: str, host_override: str | None = None) -> dict:
+    sid = registry.require_id(stream_id)
+    return agent_call(f"/streams/{sid}/stream/start", {"takeover": bool(takeover), "server": server},
+                      host_override)
+
+
+def stream_stop(stream_id: str, host_override: str | None = None) -> dict:
+    sid = registry.require_id(stream_id)
+    return agent_call(f"/streams/{sid}/stream/stop", {}, host_override)
+
+
+def stream_verify(stream_id: str, host_override: str | None = None) -> dict:
+    sid = registry.require_id(stream_id)
+    return agent_call(f"/streams/{sid}/verify", None, host_override)
+
+
+def key_check(stream_id: str, nonce: str, host_override: str | None = None) -> dict:
+    """The agent's HMAC of ``nonce`` under the key it holds. The nonce is not a
+    secret; the answer proves possession without the key or a stable hash
+    leaving the Mac."""
+    sid = registry.require_id(stream_id)
+    return agent_call(f"/streams/{sid}/key/check", {"nonce": nonce}, host_override)
 
 
 def bench_start(stream_id: str, seconds: int = 120, with_streams: list | None = None,

@@ -3,10 +3,17 @@ on one stream (bench, screenshot, ...): there is deliberately no default, so a
 typo can never quietly mean "office" and touch the wrong broadcast."""
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
+import secrets as _secrets
 from typing import Callable
+from urllib.parse import urlsplit
 
-from .. import host, registry, remote_host, secrets_client, settings, status
+from .. import host, registry, remote_host, secrets_client, settings, status, youtube
+
+DEFAULT_RTMP_SERVER = "rtmps://a.rtmps.youtube.com:443/live2"
+LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
 
 _config_resolver: Callable[[], dict] = lambda: {}
 
@@ -121,6 +128,92 @@ def _obs_stream_sync_secrets(args: dict) -> str:
     return json.dumps({"stream": sid, **_sync_page_key(sid, _reg().get(sid), _override(args))})
 
 
+def _is_local(server: str) -> bool:
+    return (urlsplit(server).hostname or "") in LOCAL_HOSTS
+
+
+def _scrub(text, key: str) -> str:
+    return str(text).replace(key, "[redacted]") if key else str(text)
+
+
+def _obs_start(args: dict) -> str:
+    """Deliver the stream's key and start streaming. Refusals come first, before
+    any vault read: a real ingest needs ``takeover=true`` (the app never stops
+    another streamer for you) and the key must not be shared by two streams."""
+    sid = _known_stream(args)
+    entry = _reg().get(sid)
+    secret_name = entry.get("stream_key_secret")
+    if not secret_name:
+        raise registry.RegistryError(f"stream '{sid}' has no stream_key_secret: add one with obs_stream_add")
+    server = args.get("rtmp_server") or entry.get("rtmp_server") or DEFAULT_RTMP_SERVER
+    parts = urlsplit(str(server))
+    if parts.scheme not in ("rtmp", "rtmps") or not parts.hostname or parts.username or parts.query:
+        raise registry.RegistryError("rtmp_server must be an rtmp:// or rtmps:// URL without credentials")
+    takeover = args.get("takeover") is True
+    local = _is_local(server)
+    if not local and not takeover:
+        raise registry.RegistryError(
+            f"refusing to start '{sid}' against a real ingest without takeover=true: another streamer "
+            "may be sending this key, and this app does not stop it for you. Stop the other streamer "
+            "yourself, then call obs_start again with takeover=true")
+    for other_id, other in _reg().list().items():
+        if other_id != sid and other.get("stream_key_secret") == secret_name:
+            raise registry.RegistryError(
+                f"stream '{other_id}' uses the same key secret '{secret_name}': one key, one encoder")
+    override = _override(args)
+    key = secrets_client.fetch_secret(secret_name, f"obs-studio: deliver the stream key for stream {sid}")
+    try:
+        if entry.get("page_key_secret"):
+            _sync_page_key(sid, entry, override)
+        host.sync_stream_key(sid, key, server, override)
+        out = host.stream_start(sid, takeover, server, override)
+    except Exception as exc:
+        raise type(exc)(_scrub(exc, key)) from None
+    finally:
+        key = ""
+    return json.dumps({"stream": sid, "state": out.get("state", "starting"), "takeover": takeover,
+                       "target": "local test sink" if local else "real ingest",
+                       "note": "returns at once; poll obs_status or call obs_verify"}, indent=2)
+
+
+def _obs_stop(args: dict) -> str:
+    sid = _known_stream(args)
+    host.stream_stop(sid, _override(args))
+    return json.dumps({"stream": sid, "state": "stopped"}, indent=2)
+
+
+def _key_matches_vault(sid: str, entry: dict, override) -> dict:
+    """Prove the Mac holds the vault's current key without moving either:
+    the Mac answers an HMAC of a fresh nonce, this process computes the same."""
+    name = entry.get("stream_key_secret")
+    if not name:
+        return {"key_matches_vault": None, "reason": "no stream_key_secret on this stream"}
+    nonce = _secrets.token_hex(12)
+    chk = host.key_check(sid, nonce, override)
+    if not chk.get("present"):
+        return {"key_matches_vault": False, "reason": "no key has been delivered to the Mac yet"}
+    try:
+        key = secrets_client.fetch_secret(name, f"obs-studio: verify the stream key for stream {sid}")
+    except secrets_client.SecretError as exc:
+        return {"key_matches_vault": None, "reason": f"vault not readable: {exc}"}
+    want = hmac.new(key.encode(), nonce.encode(), hashlib.sha256).hexdigest()
+    return {"key_matches_vault": hmac.compare_digest(want, str(chk.get("mac") or ""))}
+
+
+def _obs_verify(args: dict) -> str:
+    """Four layers, each on its own: OBS process, obs-websocket, page, YouTube.
+    ``ok`` needs layers 1-3 and a matching key; layer 4 is best effort and is
+    never reported as live unless YouTube's page says so."""
+    sid = _known_stream(args)
+    entry = _reg().get(sid)
+    override = _override(args)
+    out = host.stream_verify(sid, override)
+    out.update(_key_matches_vault(sid, entry, override))
+    out["youtube"] = youtube.watch_state(entry.get("youtube_broadcast_id"))
+    out["ok"] = bool(out.get("ok") and out.get("key_matches_vault") is True)
+    return json.dumps(out, indent=2)
+
+
 def _obs_bench(args: dict) -> str:
     if (args.get("action") or "start") == "result":
         return json.dumps(host.bench_result(_override(args)), indent=2)
@@ -169,7 +262,8 @@ TOOLS = [
             "id": {"type": "string", "description": "^[a-z][a-z0-9-]{1,23}$"},
             "page_url": {"type": "string", "description": "http(s) URL of the page to stream."},
             "page_key_secret": {"type": "string", "description": "Vault secret NAME of the page's read-only key."},
-            "stream_key_secret": {"type": "string", "description": "Vault secret NAME of the YouTube key (used from PR 3b)."},
+            "stream_key_secret": {"type": "string", "description": "Vault secret NAME of the YouTube key. Two streams may not name the same secret."},
+            "rtmp_server": {"type": "string", "description": "rtmp(s) ingest URL; default is YouTube's. A 127.0.0.1 sink is a test target."},
             "youtube_broadcast_id": {"type": "string"},
             "audio": {"type": "string", "enum": ["off", "page"]},
             "autostart": {"type": "boolean"}, **_VIDEO, **_HOST_PROP}},
@@ -190,6 +284,30 @@ TOOLS = [
     {
         "name": "obs_stream_sync_secrets",
         "description": "Re-deliver a stream's page key from the vault to the Mac (0600 file, never printed).",
+        "inputSchema": {"type": "object", "required": ["stream"],
+                        "properties": {"stream": _STREAM, **_HOST_PROP}},
+    },
+    {
+        "name": "obs_start",
+        "description": "Start streaming `stream`: deliver its key from the vault to the Mac, bring up its OBS and "
+                       "start the output. Returns at once. Against a real ingest `takeover=true` is required: the "
+                       "app never stops another streamer for you. Refuses when two streams share a key.",
+        "inputSchema": {"type": "object", "required": ["stream"], "properties": {
+            "stream": _STREAM,
+            "takeover": {"type": "boolean", "description": "Required (true) for any non-loopback ingest."},
+            "rtmp_server": {"type": "string", "description": "Override the stream's ingest URL for this start."},
+            **_HOST_PROP}},
+    },
+    {
+        "name": "obs_stop",
+        "description": "Stop `stream`: its output and its OBS. Other streams are untouched.",
+        "inputSchema": {"type": "object", "required": ["stream"],
+                        "properties": {"stream": _STREAM, **_HOST_PROP}},
+    },
+    {
+        "name": "obs_verify",
+        "description": "Check `stream` in four separate layers (OBS process, obs-websocket, page, YouTube watch "
+                       "page) plus key_matches_vault. Takes about 5 s. Never says ok by default.",
         "inputSchema": {"type": "object", "required": ["stream"],
                         "properties": {"stream": _STREAM, **_HOST_PROP}},
     },
@@ -217,4 +335,5 @@ HANDLERS = {"obs_status": _obs_status, "obs_install": _obs_install, "obs_stream_
             "obs_stream_add": _obs_stream_add, "obs_stream_remove": _obs_stream_remove,
             "obs_stream_reconcile": _obs_stream_reconcile,
             "obs_stream_sync_secrets": _obs_stream_sync_secrets, "obs_bench": _obs_bench,
+            "obs_start": _obs_start, "obs_stop": _obs_stop, "obs_verify": _obs_verify,
             "obs_screenshot": _obs_screenshot}

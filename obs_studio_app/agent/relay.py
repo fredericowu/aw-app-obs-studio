@@ -56,11 +56,13 @@ class Stats:
         self.upstream = []         # (ts, status)
         self.last_ok = 0.0
         self.last_error = ""
+        self.last_ping = 0.0       # the shell page's own 3 s poll: proves CEF is alive
 
     def reset(self):
         with self.lock:
             self.reports, self.upstream = [], []
             self.renderer, self.page_errors, self.last_ok, self.last_error = "", 0, 0.0, ""
+            self.last_ping = 0.0
 
     def record_report(self, fps, renderer, errors):
         with self.lock:
@@ -68,6 +70,10 @@ class Stats:
             self.reports = self.reports[-600:]
             self.renderer = str(renderer)[:200]
             self.page_errors = int(errors)
+
+    def record_ping(self):
+        with self.lock:
+            self.last_ping = time.time()
 
     def record_upstream(self, status, error=""):
         with self.lock:
@@ -95,6 +101,7 @@ class Stats:
                 "upstream_bad": sum(1 for s in ups if not 200 <= s < 400),
                 "last_ok_age_s": round(now - self.last_ok, 1) if self.last_ok else None,
                 "last_error": self.last_error,
+                "shell_ping_age_s": round(now - self.last_ping, 1) if self.last_ping else None,
             }
 
 
@@ -201,6 +208,7 @@ def make_shell(stats, page_url, port, cover_after_s=45.0):
 
         def do_GET(self):
             if self.path == "/__aw/health":
+                stats.record_ping()
                 snap = stats.snapshot(window=cover_after_s)
                 body = json.dumps({"cover": snap["page_reports"] == 0}).encode()
                 ctype = "application/json"
