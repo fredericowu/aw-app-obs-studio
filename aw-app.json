@@ -46,7 +46,14 @@
         "obs_bench",
         "obs_screenshot"
       ]
-    }
+    },
+    "skills": [
+      {
+        "id": "aw-obs-studio",
+        "path": "skills/aw-obs-studio/SKILL.md",
+        "description": "Run, check and troubleshoot GPU-rendered YouTube live streams from OBS Studio on the linked Mac (obs_* tools, one isolated OBS per stream). Read before obs_start: it can take over a live broadcast."
+      }
+    ]
   },
   "config_schema": {
     "type": "object",
