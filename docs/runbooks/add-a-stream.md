@@ -70,6 +70,7 @@ load). Exact paths only, `methods: ["GET"]`:
 |---|---|---|
 | `the-aw-office` | `/dj.js`, `/api/dj` | DJ module and now-playing |
 | `the-aw-office` | `/vendor/hls-1.7.5.min.js` | hls.js, which plays the HLS audio |
+| `the-aw-office` | `/layout.js`, `/worldsync.js`, `/worldrev.js`, `/world_and_rules.json`, `/catalogues/core.json`, `/api/world/structure` | the world-spec scene (without them the page sticks on connecting, upstream 403 on `/layout.js`) |
 | `dj` | `/live.m3u8` | the live playlist (`/api/apps/dj/live.m3u8`) |
 | `dj` | `/segment` | the audio segments (`/api/apps/dj/segment?n=<N>`, query ignored by matching) |
 
