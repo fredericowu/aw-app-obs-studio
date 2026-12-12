@@ -117,11 +117,16 @@ What survives what (full table in `docs/runbooks/add-a-stream.md`):
 ## Change a stream's page URL
 
 The URL lives in the registry, so there is no edit tool: swap it by remove/add.
-1. Note the current spec (`obs_stream_list`): URL, secret names, audio, video settings.
-2. If live, ask the owner first. `obs_stop stream=<id>`; confirm `stopped`.
+1. Save the stream's complete entry from the workspace registry (`streams.json`;
+   `obs_stream_list` omits most fields) and record its current state. Keep the old
+   URL, secret names, audio and video settings, `rtmp_server`,
+   `youtube_broadcast_id` and `autostart` where present.
+2. If the stream is live, get the owner's approval before stopping it. `obs_stop stream=<id>`; confirm `stopped`.
 3. `obs_stream_remove stream=<id>`, then `obs_stream_add id=<id> page_url=<new>` with
-   the same secret names, audio and video settings (check the slot with `obs_stream_list`).
-4. `obs_stream_sync_secrets`, then `obs_start` (takeover only if the owner agreed).
+   all the saved settings `obs_stream_add` accepts. Check the slot with `obs_stream_list`.
+4. `obs_stream_sync_secrets`. If the stream was sending before, resume it with
+   `obs_start` using the previous ingest and the owner's explicit approval for any
+   takeover. Leave a previously stopped stream stopped.
 5. `obs_verify` and a viewed `obs_screenshot`.
 6. **Rollback:** if anything fails, `obs_stop`, remove, and add again with the
    old URL, and restore the previous state. Keep the old spec written down until verified.
