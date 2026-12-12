@@ -1,6 +1,6 @@
 ---
 name: aw-obs-studio
-description: Run, check and troubleshoot GPU-rendered YouTube live streams from OBS Studio on the linked Mac (obs_* tools, one isolated OBS per stream). Use for "is the stream up", start/stop/verify a stream, add a stream, bench the Mac, or the Office/Radio cutover. Read BEFORE calling obs_start: it can take over a live broadcast.
+description: Run, check and troubleshoot GPU-rendered YouTube live streams from OBS Studio on the linked Mac (obs_* tools, one isolated OBS per stream, currently office and radio). Use for "is the stream up", start/stop/verify a stream, add a stream, change a stream's page URL, fix silent or still video, scoped page keys (ensure-scope), or the cutover. Read BEFORE calling obs_start: it can take over a live broadcast.
 ---
 
 # aw-obs-studio: OBS streams on the linked Mac
@@ -8,72 +8,154 @@ description: Run, check and troubleshoot GPU-rendered YouTube live streams from 
 The app installs a pinned OBS Studio on the Mac (through aw-remote-host), runs
 **one isolated OBS per stream**, delivers each stream's key, starts and stops
 it, and verifies it is really sending. Gateway prefix: `aw__obs_studio__*`.
-CLI: `aw-workspace-cli obs-studio ...`.
+CLI: `aw-workspace-cli obs-studio ...` (status, streams list/add, start, stop,
+verify, bench, screenshot, ensure-scope).
+
+## Model
+
+- One OBS per stream, each with a private home, its own ports and its own
+  `secrets/` under `~/.aw-obs-studio/streams/<id>/` on the Mac. Slot `k`:
+  shell `47811+10k`, relay `47812+10k`, obs-websocket `4455+k`; control `47810` is shared.
+  Slots are assigned at creation and persisted.
+- **Registry** = `.aw-workspace/data/obs-studio/streams.json`, the single source
+  of truth. It holds page URL, audio mode, video settings and vault secret
+  **names**, never values. It survives `obs_install`, app update
+  (`marketplace install --update`) and workspace recreation. The Mac's
+  `stream.json` is a copy that `obs_stream_reconcile` re-asserts.
+- Current streams (examples): `office` (the Office live page, `sound=1`, audio `page`)
+  and `radio`. `max_streams` (app config, default 2) caps the count; raise it only
+  with a passing concurrent bench (`docs/measurements.md`).
+- **Stream ids, not names.** Every tool takes the stream id (`office`, `radio`),
+  matching `^[a-z][a-z0-9-]{1,23}$`. `obs_stream_add` calls the parameter `id`;
+  every other tool calls it `stream`. Required: there is no default stream.
 
 ## Rules that are not negotiable
 
-1. **`stream` is a required parameter on every tool that acts on one stream.**
-   There is no default stream. A typo must never quietly mean `office`.
-2. **Never print, log or ask for a key.** Keys live in aw-secrets and reach the
-   Mac as a 0600 file via upload. The tools take secret **names**, never values.
-   `obs_verify` only says `key_matches_vault: true|false`.
-3. **`obs_start` against a real ingest needs `takeover=true`, and the app never
-   stops another streamer for you.** Starting a stream is a go-live action:
-   do not do it without the owner's explicit go (use `ask_human`), and see
-   `docs/runbooks/cutover-and-rollback.md`. For tests use
-   `rtmp_server=rtmp://127.0.0.1:<port>/...` with a dummy key (`tools/rtmp_sink.py`).
-4. One key, one encoder: two streams naming the same key secret are refused.
-5. Bench and test with local recording or a loopback sink only. Never point a
-   test at the real YouTube ingest.
+1. **Never print, log or ask for a key or token**, not in output, cards, commits or
+   chat. Keys live in aw-secrets and reach the Mac as a 0600 file. Tools take
+   secret **names**. `obs_verify` only says `key_matches_vault: true|false`.
+2. **`obs_start` can take over a live broadcast.** A real ingest needs
+   `takeover=true`, and the app never stops another streamer for you. Do not
+   start without the owner's explicit go (`ask_human`); see
+   `docs/runbooks/cutover-and-rollback.md`. Office and Radio are never cut over
+   together. Tests use `rtmp_server=rtmp://127.0.0.1:<port>/...` with a dummy key.
+3. **One key, one encoder:** two streams naming the same key secret are refused,
+   and the container streamer must be confirmed gone before OBS starts.
+4. **Roll back if unhealthy** (`obs_stop`, then restart the container streamer
+   only after confirming OBS is stopped). **Never leave a still or silent
+   stream on air.**
+5. Bench and test with local recording or a loopback sink only, never the real ingest.
 
 ## Tools
 
 | Tool | Use |
 |---|---|
 | `obs_status` | Host state plus one entry per stream. `stream` optional. Never healthy by default. |
-| `obs_install` | Install/upgrade the host agent and pinned OBS (detached; poll `obs_status`). |
-| `obs_stream_list` / `obs_stream_add` / `obs_stream_remove` | Registry + the stream's directory on the Mac. Remove refuses while its OBS runs. |
-| `obs_stream_reconcile` | Re-create a stream reported `missing_on_host` from its stored spec and slot. |
-| `obs_stream_sync_secrets` | Re-deliver the page key from the vault. |
-| `obs_start` | Deliver the key, bring up OBS, start the output. Returns at once. |
-| `obs_stop` | Stop the output and that stream's OBS. Other streams untouched. |
-| `obs_verify` | Four layers + `key_matches_vault`. About 5 s. |
-| `obs_bench` | Local-recording bench, optionally concurrent (`with_streams`). `action=result` reads the last one. |
-| `obs_screenshot` | Program frame of one stream into `.tmp/obs-studio/`. |
+| `obs_install` | Install/upgrade the host agent and pinned OBS (detached; poll `obs_status`). Never touches `streams/`. |
+| `obs_stream_list` | Registered streams with slot, ports, state. |
+| `obs_stream_add` | `id`, `page_url`, optional `page_key_secret`, `stream_key_secret`, `rtmp_server`, `youtube_broadcast_id`, `audio` (`off`/`page`), `autostart`, `width/height/fps/bitrate_kbps`. Names only. |
+| `obs_stream_remove` | `stream`. Refuses while its OBS runs. Deletes the stream dir on the Mac. |
+| `obs_stream_reconcile` | `stream`. Re-create from the stored spec after `missing_on_host`; no-op on a running stream when nothing changed. |
+| `obs_stream_sync_secrets` | `stream`. Re-deliver the page key from the vault. |
+| `obs_start` | `stream`, `takeover`, optional `rtmp_server`. Returns at once; poll `obs_status` until `sending` (about 25 s). |
+| `obs_stop` | `stream`. Output and that stream's OBS only. |
+| `obs_verify` | `stream`. Layers below, about 5 s. |
+| `obs_bench` | `stream`, `with_streams`, `seconds`, `action=result`. Local recording only. |
+| `obs_screenshot` | `stream`. Program frame into `.tmp/obs-studio/`. |
 
 ## States
 
 Host: `host_offline`, `host_not_found`, `setup_error`, `not_installed`,
 `installing`, `stale`, `unreachable`, `stopped`, `starting`, `running`.
-Per stream: `stopped`, `starting`, `running` (OBS up, not streaming),
-`sending`, `covered`, `retrying`, `silent`, `setup_error`, plus
-`missing_on_host` (registry only) and `not_in_registry` (Mac only).
+Per stream: `stopped`, `starting`, `running` (OBS up, not streaming), `sending`,
+`covered`, `retrying`, `silent`, `setup_error`, plus `missing_on_host` (registry
+only) and `not_in_registry` (Mac only).
 
-**Only `sending` plus `obs_verify ok` means the stream is up.** `running`,
-`installed` and `starting` do not. `sending` means bytes advance on the output;
-the app cannot see whether YouTube shows the broadcast as live. Layer 4
-(YouTube watch page) is best effort and says `unknown` rather than ok.
+**Only `sending` plus `obs_verify ok` means the stream is up**, and even then
+the app cannot see whether YouTube shows the broadcast live.
+
+## obs_verify layers
+
+`ok` is true only when `process`, `websocket`, `page` and `audio` all pass and
+`key_matches_vault` is true.
+
+- `process`: OBS pid alive. `websocket`: obs-websocket answers, output active, bytes advancing.
+- `page`: heartbeat, WebGL renderer (must be Apple/Metal, not SwiftShader), page fps,
+  `upstream_ok` (fails when 0), and the connection pill (fails on CONNECTING or
+  RECONNECTING). Names `last_error`.
+- `audio` (when mode is `page`): `silent`, `blocked_paths` (403 on a DJ audio path
+  in the last 120 s), `rejected_paths` (401: the key itself is invalid or revoked).
+- `key_matches_vault`: `true`, `false` (re-sync and restart) or `null` (named reason).
+- YouTube watch page: best effort, says `unknown` rather than ok.
+
+**Fps alone proves nothing.** It only shows the canvas repaints. Always look at a
+viewed `obs_screenshot` (live data, characters, LIVE pill, not a CONNECTING or
+empty scene) before calling a stream healthy.
+
+## Scoped keys and ensure-scope
+
+Streams read their page through a read-only scoped key (`office-live-read`,
+GET only, exact paths). It is workspace state (DB `api_scopes`), not app code, so
+a new Office file or the DJ audio paths must be added to it. With `sound=1` the
+scope needs `/dj.js`, `/api/dj`, `/vendor/hls-1.7.5.min.js` (app `the-aw-office`),
+`/live.m3u8` and `/segment` (app `dj`), plus `/reload.js` for remote reload.
+
+    aw-workspace-cli obs-studio ensure-scope [name] [--dry-run]
+
+Idempotent, keeps every other rule, never prints the key; `--dry-run` shows
+whether it would change anything. Run it when `audio.blocked_paths` is non-empty
+or after the scope was edited. The relay re-reads the scope per request: no restart needed.
+
+What survives what (full table in `docs/runbooks/add-a-stream.md`):
+
+| Piece | Survives |
+|---|---|
+| Registry (`page_url`, `audio`, names) | OBS/watchdog/agent restart, `obs_install`, app update, workspace recreation |
+| `office-live-read` scope (DB) | app install/update/restart, core restart; lost only if the DB is recreated or the scope edited: `ensure-scope` |
+| Page key (vault secret, `page.key` on the Mac) | `obs_stream_sync_secrets` re-delivers it |
+
+## Change a stream's page URL
+
+The URL lives in the registry, so there is no edit tool: swap it by remove/add.
+1. Note the current spec (`obs_stream_list`): URL, secret names, audio, video settings.
+2. If live, ask the owner first. `obs_stop stream=<id>`; confirm `stopped`.
+3. `obs_stream_remove stream=<id>`, then `obs_stream_add id=<id> page_url=<new>` with
+   the same secret names, audio and video settings (check the slot with `obs_stream_list`).
+4. `obs_stream_sync_secrets`, then `obs_start` (takeover only if the owner agreed).
+5. `obs_verify` and a viewed `obs_screenshot`.
+6. **Rollback:** if anything fails, `obs_stop`, remove, and add again with the
+   old URL, and restore the previous state. Keep the old spec written down until verified.
+
+**Known fresh-add stall:** after `obs_stream_remove`/`obs_stream_add`, the first
+`obs_start` can sit on the cover screen (page never renders; `covered`, still
+frame). Plain `obs_stop` then `obs_start` fixes it. **The watchdog does not
+recover this**, so check a screenshot after every first start.
 
 ## Diagnose
 
-- `obs_status` first, then `obs_verify <stream>`. Read the layers separately:
-  process, websocket, page (heartbeat, WebGL renderer, page fps), YouTube.
-- `covered`: the page stopped reporting; the shell shows its own cover.
-- `retrying`: OBS is reconnecting or the watchdog is restarting something.
-- `silent` (audio=page only): no input level for 60 s.
-- `setup_error` names the cause (port bind, not installed, same key, no key).
-- `missing_on_host`: `obs_stream_reconcile`. `not_in_registry`: add it with `obs_stream_add`.
-- `last_error` can stay set after a recovery (known wart, see README): trust
-  `state` and `obs_verify`, not a stale message.
-- A secret that needs a human approval cannot be read unattended: the secret
-  must have its gate off or `agent:obs-studio` in `auto_approve_for`.
+- `obs_status`, then `obs_verify <stream>`; read layers separately.
+- `covered`: page stopped reporting. `retrying`: OBS reconnecting or watchdog acting.
+  `silent`: no input level for 60 s. `setup_error` names the cause.
+- Silent but everything else green: `audio.blocked_paths` -> `ensure-scope`.
+- Page stuck on CONNECTING / empty scene with fps ~30: scope missing a path
+  (`upstream_bad`, `last_error`); `ensure-scope` or add the path.
+- `missing_on_host`: `obs_stream_reconcile`. `not_in_registry`: `obs_stream_add`.
+- `last_error` can stay set after a recovery: trust `state` and `obs_verify`.
+- A secret that needs human approval cannot be read unattended: gate off, or
+  `agent:obs-studio` in `auto_approve_for`.
+- Watchdog (on the Mac, per stream): relaunches dead OBS (backoff 2 to 60 s),
+  restarts on silent websocket (30 s), starts an inactive output, restarts on flat
+  bytes (20 s), refreshes the browser source on no page ping (30 s), reports
+  `silent` after 60 s of no audio. It acts only on its own stream's pid.
 
-## Watchdog (runs on the Mac, per stream, no link needed)
+## Known limits
 
-OBS dead: relaunch, backoff 2 to 60 s. Websocket silent 30 s: restart OBS.
-Output wanted but inactive: start it. Bytes flat 20 s: restart the output, then
-OBS. No page ping for 30 s: refresh the Browser Source, then restart OBS.
-Audio silent 60 s: report `silent`. It acts only on its own stream's pid.
+- `autostart` is stored but **not acted on**.
+- obs-websocket (`4455+slot`) binds **all interfaces** (OBS 33 has no loopback option),
+  protected by a per-stream password only; the agent's own ports are loopback only (`obs_status` lists
+  `obs_websocket_exposed_ports`). Closing them (macOS firewall or a `pf` anchor,
+  loopback pass first) is a host decision, see README.
+- macOS only; one OBS install shared by all streams; three or more streams unmeasured.
 
 ## Where to look
 
