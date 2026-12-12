@@ -96,3 +96,10 @@ def test_ensure_scope_puts_once_and_dry_run_writes_nothing(monkeypatch, capsys):
     assert obs_studio.run(["ensure-scope"]) == 0
     assert calls[-1][0] == "PUT" and calls[-1][1].endswith("/s1")
     assert obs_studio.run(["ensure-scope", "nope"]) == 1
+
+
+def test_merge_required_treats_empty_methods_as_any_method():
+    full = [{"app": "dj", "paths": ["/live.m3u8", "/segment"], "methods": []},
+            {"app": "the-aw-office", "paths": ["/dj.js", "/api/dj", "/vendor/hls-1.7.5.min.js", "/reload.js"],
+             "methods": []}]
+    assert obs_studio.merge_required(full) == (full, False)

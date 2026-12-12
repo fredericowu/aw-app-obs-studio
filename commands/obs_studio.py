@@ -105,7 +105,7 @@ def _covers(rule: dict, app: str, path: str) -> bool:
     if rule.get("app") != app:
         return False
     methods = rule.get("methods")
-    if methods is not None and "GET" not in [m.upper() for m in methods]:
+    if methods and "GET" not in [m.upper() for m in methods]:
         return False
     return any(p == path or (p.endswith("/*") and path.startswith(p[:-1])) for p in rule.get("paths", []))
 
