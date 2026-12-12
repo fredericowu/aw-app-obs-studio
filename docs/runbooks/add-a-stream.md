@@ -73,7 +73,7 @@ load). Exact paths only, `methods: ["GET"]`:
 | `dj` | `/live.m3u8` | the live playlist (`/api/apps/dj/live.m3u8`) |
 | `dj` | `/segment` | the audio segments (`/api/apps/dj/segment?n=<N>`, query ignored by matching) |
 
-Re-assert the DJ rule idempotently (workspace key from `.env`, never printed;
+Re-assert the DJ rules (and `/reload.js`) idempotently (workspace key from `.env`, never printed;
 keeps every other rule; `--dry-run` shows whether it would change anything):
 
     aw-workspace-cli obs-studio ensure-scope [office-live-read] [--dry-run]
@@ -91,7 +91,7 @@ so a lost scope shows up as a failing layer naming the path, not as silence.
 | page key | vault secret named by `page_key_secret`; `page.key` on the Mac | `obs_stream_sync_secrets` re-delivers it |
 
 Without the `dj` rule the relay logs `upstream 403 GET /api/apps/dj/live.m3u8`
-and `obs_verify` reports `audio.silent: true`. The relay re-reads the scope per
+and `obs_verify` reports `audio.silent: true` (and, since v0.8.0, `audio.blocked_paths`). The relay re-reads the scope per
 request, so no stream restart is needed. If the page does not retry, refresh the
 OBS browser source directly. `office_reload_clients` only reaches an Office page
 that loaded `/reload.js` through its GET scope; add `/reload.js` (app

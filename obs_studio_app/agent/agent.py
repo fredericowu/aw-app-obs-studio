@@ -282,6 +282,13 @@ def key_check(s, nonce):
     return {"present": s.has_key(), "mac": s.key_mac(nonce)}
 
 
+AUDIO_PATH_MARKS = ("/apps/dj/", "/dj.js", "/api/dj", "/vendor/hls")
+
+
+def _is_audio_path(path):
+    return any(m in path for m in AUDIO_PATH_MARKS)
+
+
 def verify(s, sample_s=3.0):
     """Layers 1-3 of the four verification layers, each reported on its own.
     Layer 4 (the YouTube watch page) is the app's job: the agent has no view of
@@ -347,8 +354,9 @@ def verify(s, sample_s=3.0):
     # A scope that 403s the page's audio paths (the DJ HLS playlist) leaves it mute with every
     # other layer green: name it as its own failing layer instead of silent audio.
     audio_on = s.cfg.get("audio", "off") == "page"
-    blocked = list(page.get("denied_paths") or []) if audio_on else []
-    rejected = list(page.get("rejected_paths") or []) if audio_on else []
+    # only the audio paths: other 403s (e.g. /reload.js) show in page.upstream_bad, not here
+    blocked = [x for x in (page.get("denied_paths") or []) if _is_audio_path(x)] if audio_on else []
+    rejected = list(page.get("rejected_paths") or []) if audio_on else []  # any 401: the key itself
     out["audio"] = {"mode": s.cfg.get("audio", "off"), "silent": s.wd.silent,
                     "blocked_paths": blocked, "rejected_paths": rejected,
                     "ok": bool(not s.wd.silent and not blocked and not rejected)}

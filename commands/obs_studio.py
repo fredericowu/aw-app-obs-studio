@@ -36,8 +36,8 @@ not_installed, installing, stale, unreachable; per stream: stopped, starting,
 running (OBS up, not streaming), sending, covered, retrying, silent,
 setup_error. Only 'sending' means the stream is verified sending; `start`
 against a real ingest needs --takeover and never stops another streamer.
-ensure-scope idempotently adds the DJ HLS paths (GET /live.m3u8, /segment on app
-`dj`) to the page key's scope (default office-live-read) with the workspace key
+ensure-scope idempotently adds the sound=1 paths (GET /live.m3u8, /segment on app `dj`;
+/dj.js, /api/dj, hls.js, /reload.js on the-aw-office) to the page key's scope (default office-live-read) with the workspace key
 from .env; it never prints a key and never removes a rule.
 """
 PREFIX = "/api/apps/obs-studio"
@@ -80,7 +80,9 @@ def _call(method: str, path: str, timeout: int = 28, body: dict | None = None) -
             return exc.code, {}
 
 
-DJ_RULE = {"app": "dj", "paths": ["/live.m3u8", "/segment"], "methods": ["GET"]}
+# GET-only paths the Office page needs with sound=1, per app (mount-relative).
+REQUIRED = {"dj": ["/live.m3u8", "/segment"],
+            "the-aw-office": ["/dj.js", "/api/dj", "/vendor/hls-1.7.5.min.js", "/reload.js"]}
 
 
 def _core_call(method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
@@ -98,33 +100,28 @@ def _core_call(method: str, path: str, body: dict | None = None) -> tuple[int, d
         return exc.code, {}
 
 
-def _covers(rule: dict, path: str) -> bool:
+def _covers(rule: dict, app: str, path: str) -> bool:
+    """Does this rule already let GET reach ``path`` on ``app`` (exact or ``/*`` prefix)."""
+    if rule.get("app") != app:
+        return False
     methods = rule.get("methods")
-    if methods is not None and "GET" not in methods:
+    if methods and "GET" not in [m.upper() for m in methods]:
         return False
     return any(p == path or (p.endswith("/*") and path.startswith(p[:-1])) for p in rule.get("paths", []))
 
 
-def _covers(rule: dict, path: str) -> bool:
-    """Does this rule already let GET reach ``path`` on the dj app (exact or ``/*`` prefix)."""
-    if rule.get("app") != DJ_RULE["app"]:
-        return False
-    methods = rule.get("methods")
-    if methods is not None and "GET" not in [m.upper() for m in methods]:
-        return False
-    return any(p == path or (p.endswith("/*") and path.startswith(p[:-1])) for p in rule.get("paths", []))
-
-
-def merge_dj_rule(rules: list) -> tuple[list, bool]:
-    """Add a separate GET-only dj rule for the HLS paths no rule covers. Existing
+def merge_required(rules: list) -> tuple[list, bool]:
+    """Add one separate GET-only rule per app for the paths no rule covers. Existing
     rules are never edited: the matcher applies every method of a rule to every
     path in it, so widening one would grant unrelated method/path pairs."""
     out = [dict(r) for r in rules]
-    missing = [p for p in DJ_RULE["paths"] if not any(_covers(r, p) for r in out)]
-    if not missing:
-        return out, False
-    out.append({"app": DJ_RULE["app"], "paths": missing, "methods": ["GET"]})
-    return out, True
+    changed = False
+    for app, paths in REQUIRED.items():
+        missing = [p for p in paths if not any(_covers(r, app, p) for r in out)]
+        if missing:
+            out.append({"app": app, "paths": missing, "methods": ["GET"]})
+            changed = True
+    return out, changed
 
 
 def _ensure_scope(rest: list[str]) -> int:
@@ -137,7 +134,7 @@ def _ensure_scope(rest: list[str]) -> int:
     if scope is None:
         print(f"obs-studio: no scope named '{name}'", file=sys.stderr)
         return 1
-    rules, changed = merge_dj_rule(scope.get("rules") or [])
+    rules, changed = merge_required(scope.get("rules") or [])
     if changed and "--dry-run" not in rest:
         code, _ = _core_call("PUT", f"/api/settings/api-scopes/{scope['id']}", {"rules": rules})
         if code != 200:
