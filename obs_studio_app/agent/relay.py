@@ -59,6 +59,7 @@ class Stats:
         self.conn_state = ""       # the page's own connection pill, "" when it has none
         self.upstream = []         # (ts, status)
         self.last_ok = 0.0
+        self.ok_total = 0          # successful upstream requests since the page was (re)loaded
         self.last_error = ""
         self.last_ping = 0.0       # the shell page's own 3 s poll: proves CEF is alive
 
@@ -67,6 +68,7 @@ class Stats:
             self.reports, self.upstream = [], []
             self.renderer, self.page_errors, self.last_ok, self.last_error = "", 0, 0.0, ""
             self.conn_state = ""
+            self.ok_total = 0
             self.last_ping = 0.0
 
     def record_report(self, fps, renderer, errors, conn=""):
@@ -88,6 +90,7 @@ class Stats:
             self.upstream = [u for u in self.upstream if now - u[0] < 120]
             if 200 <= status < 400:
                 self.last_ok = now
+                self.ok_total += 1
             else:
                 self.last_error = error or ("upstream %s" % status)
 
@@ -104,6 +107,7 @@ class Stats:
                 "last_report_age_s": round(now - self.reports[-1][0], 1) if self.reports else None,
                 "page_errors": self.page_errors,
                 "conn_state": self.conn_state,
+                "upstream_ok_total": self.ok_total,
                 "upstream_ok": sum(1 for s in ups if 200 <= s < 400),
                 "upstream_bad": sum(1 for s in ups if not 200 <= s < 400),
                 "last_ok_age_s": round(now - self.last_ok, 1) if self.last_ok else None,
