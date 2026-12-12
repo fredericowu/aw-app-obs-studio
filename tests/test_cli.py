@@ -58,3 +58,38 @@ def test_bench_and_status_paths(monkeypatch):
     obs_studio.run(["streams", "list"])
     assert seen == [("POST", "/streams/office/bench?seconds=30&with_streams=radio"), ("GET", "/bench"),
                     ("GET", "/status?stream=radio"), ("GET", "/streams")]
+
+
+def test_merge_dj_rule_adds_a_separate_get_only_rule_and_is_idempotent():
+    base = [{"app": "the-aw-office", "paths": ["/"], "methods": ["GET"]}]
+    merged, changed = obs_studio.merge_dj_rule(base)
+    assert changed and merged[0] == base[0]
+    assert merged[1] == {"app": "dj", "paths": ["/live.m3u8", "/segment"], "methods": ["GET"]}
+    again, changed2 = obs_studio.merge_dj_rule(merged)
+    assert not changed2 and again == merged
+
+
+def test_merge_dj_rule_never_widens_an_existing_dj_rule():
+    existing = {"app": "dj", "paths": ["/requests"], "methods": ["POST"]}
+    merged, changed = obs_studio.merge_dj_rule([existing])
+    assert changed and merged[0] == existing            # POST /requests stays POST-only, no GET /requests
+    assert merged[1] == {"app": "dj", "paths": ["/live.m3u8", "/segment"], "methods": ["GET"]}
+    partial, _ = obs_studio.merge_dj_rule([{"app": "dj", "paths": ["/segment"], "methods": ["GET"]}])
+    assert partial[1]["paths"] == ["/live.m3u8"]
+    covered, changed3 = obs_studio.merge_dj_rule([{"app": "dj", "paths": ["/*"]}])
+    assert not changed3 and len(covered) == 1
+
+
+def test_ensure_scope_puts_once_and_dry_run_writes_nothing(monkeypatch, capsys):
+    calls = []
+    scopes = {"scopes": [{"id": "s1", "name": "office-live-read", "rules": []}]}
+
+    def core(method, path, body=None):
+        calls.append((method, path, body))
+        return (200, scopes if method == "GET" else {})
+    monkeypatch.setattr(obs_studio, "_core_call", core)
+    assert obs_studio.run(["ensure-scope", "--dry-run"]) == 0
+    assert [c[0] for c in calls] == ["GET"]
+    assert obs_studio.run(["ensure-scope"]) == 0
+    assert calls[-1][0] == "PUT" and calls[-1][1].endswith("/s1")
+    assert obs_studio.run(["ensure-scope", "nope"]) == 1

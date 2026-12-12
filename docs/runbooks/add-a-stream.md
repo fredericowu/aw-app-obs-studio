@@ -73,6 +73,23 @@ load). Exact paths only, `methods: ["GET"]`:
 | `dj` | `/live.m3u8` | the live playlist (`/api/apps/dj/live.m3u8`) |
 | `dj` | `/segment` | the audio segments (`/api/apps/dj/segment?n=<N>`, query ignored by matching) |
 
+Re-assert the DJ rule idempotently (workspace key from `.env`, never printed;
+keeps every other rule; `--dry-run` shows whether it would change anything):
+
+    aw-workspace-cli obs-studio ensure-scope [office-live-read] [--dry-run]
+
+`obs_verify` reports `audio.blocked_paths` and fails the `audio` layer (and `ok`)
+when `audio` is `page` and the relay saw a 401/403 on any path in the last 120 s,
+so a lost scope shows up as a failing layer naming the path, not as silence.
+
+### What survives what (sound=1 on the office stream)
+
+| Piece | Lives in | Survives |
+|---|---|---|
+| `page_url` (with `sound=1`), `audio` | `.aw-workspace/data/obs-studio/streams.json` (registry, source of truth) and `~/.aw-obs-studio/streams/<id>/stream.json` on the Mac | OBS/watchdog restarts, agent restart, `obs_install` (never touches `streams/`), app reinstall/update (app data dir), workspace recreation (host-mounted tree). `obs_stream_reconcile` re-asserts the registry spec and is a no-op on a running stream when nothing changed |
+| `office-live-read` scope | workspace DB `api_scopes` (no app declares it) | app install/update/restart, core restart. Lost only if the DB is recreated or someone edits the scope: run `ensure-scope` |
+| page key | vault secret named by `page_key_secret`; `page.key` on the Mac | `obs_stream_sync_secrets` re-delivers it |
+
 Without the `dj` rule the relay logs `upstream 403 GET /api/apps/dj/live.m3u8`
 and `obs_verify` reports `audio.silent: true`. The relay re-reads the scope per
 request, so no stream restart is needed. If the page does not retry, refresh the

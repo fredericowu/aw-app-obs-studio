@@ -58,6 +58,7 @@ class Stats:
         self.page_errors = 0
         self.conn_state = ""       # the page's own connection pill, "" when it has none
         self.upstream = []         # (ts, status)
+        self.denied = []           # (ts, path, status) of upstream 401/403
         self.last_ok = 0.0
         self.ok_total = 0          # successful upstream requests since the page was (re)loaded
         self.last_error = ""
@@ -65,7 +66,7 @@ class Stats:
 
     def reset(self):
         with self.lock:
-            self.reports, self.upstream = [], []
+            self.reports, self.upstream, self.denied = [], [], []
             self.renderer, self.page_errors, self.last_ok, self.last_error = "", 0, 0.0, ""
             self.conn_state = ""
             self.ok_total = 0
@@ -83,11 +84,14 @@ class Stats:
         with self.lock:
             self.last_ping = time.time()
 
-    def record_upstream(self, status, error=""):
+    def record_upstream(self, status, error="", path=""):
         with self.lock:
             now = time.time()
             self.upstream.append((now, status))
             self.upstream = [u for u in self.upstream if now - u[0] < 120]
+            if status in (401, 403):
+                self.denied.append((now, str(path)[:80], status))
+            self.denied = [d for d in self.denied if now - d[0] < 120][-50:]
             if 200 <= status < 400:
                 self.last_ok = now
                 self.ok_total += 1
@@ -110,6 +114,8 @@ class Stats:
                 "upstream_ok_total": self.ok_total,
                 "upstream_ok": sum(1 for s in ups if 200 <= s < 400),
                 "upstream_bad": sum(1 for s in ups if not 200 <= s < 400),
+                "denied_paths": sorted({p for t, p, c in self.denied if now - t <= 120.0 and p and c == 403}),
+                "rejected_paths": sorted({p for t, p, c in self.denied if now - t <= 120.0 and p and c == 401}),
                 "last_ok_age_s": round(now - self.last_ok, 1) if self.last_ok else None,
                 "last_error": self.last_error,
                 "shell_ping_age_s": round(now - self.last_ping, 1) if self.last_ping else None,
@@ -205,7 +211,8 @@ def make_relay(stats, upstream_base, read_key, port):
             except (urllib.error.URLError, OSError) as e:
                 stats.record_upstream(0, "upstream unreachable: %s" % e)
                 return self._send(502, b"upstream unreachable")
-            stats.record_upstream(status, "upstream %s %s %s" % (status, method, self.path.split("?")[0][:80]) if status >= 400 else "")
+            route = self.path.split("?")[0][:80]
+            stats.record_upstream(status, "upstream %s %s %s" % (status, method, route) if status >= 400 else "", route)
             ctype = headers.get("Content-Type", "application/octet-stream")
             if "text/html" in ctype and status == 200:
                 data = inject_probe(data)
