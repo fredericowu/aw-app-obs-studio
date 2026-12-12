@@ -323,11 +323,25 @@ def verify(s, sample_s=3.0):
     out["websocket"] = ws_layer
     page = s.stats.snapshot(window=30)
     renderer = page["renderer"] or ""
+    # fps alone is not proof of a working page: a page that 403s its own assets or sits on
+    # CONNECTING still renders ~30 fps of an empty scene. Needs real upstream traffic.
+    conn = page["conn_state"]
+    stuck = conn in ("connecting", "reconnecting", "unreachable", "unconfigured")
+    # since this page load, not a sliding window: a page may load once and then only animate
+    upstream_ok = page["upstream_ok_total"] > 0
     out["page"] = {"ok": bool(page["page_reports"] and "swiftshader" not in renderer.lower()
-                              and (page["page_fps"] or 0) >= v["fps"] - 1),
+                              and (page["page_fps"] or 0) >= v["fps"] - 1
+                              and upstream_ok and not stuck),
                    "heartbeat_age_s": page["last_report_age_s"], "renderer": renderer,
                    "page_fps": page["page_fps"], "shell_ping_age_s": page["shell_ping_age_s"],
+                   "upstream_ok": page["upstream_ok"], "upstream_ok_total": page["upstream_ok_total"],
+                   "upstream_bad": page["upstream_bad"],
+                   "last_error": page["last_error"], "conn_state": conn,
                    "covered": s.page_covered()}
+    if not upstream_ok:
+        out["page"]["error"] = "page has no successful upstream request (%s)" % (page["last_error"] or "none seen")
+    elif stuck:
+        out["page"]["error"] = "page pill is %s, not live" % conn.upper()
     out["audio"] = {"mode": s.cfg.get("audio", "off"), "silent": s.wd.silent}
     out["ok"] = bool(out["process"]["ok"] and ws_layer["ok"] and out["page"]["ok"] and not s.wd.silent)
     return out

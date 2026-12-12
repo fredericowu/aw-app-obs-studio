@@ -13,6 +13,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 PROBE_JS = r"""
 (function () {
   var frames = 0, last = performance.now(), errors = 0, renderer = "";
+  // The page's own connection pill (the Office sets data-state on #conn). A page can
+  // draw 30 fps of an empty scene while it is stuck "connecting".
+  function connState() { var el = document.getElementById("conn"); return el ? String(el.getAttribute("data-state") || "") : ""; }
   try {
     var c = document.createElement("canvas");
     var gl = c.getContext("webgl2") || c.getContext("webgl");
@@ -23,7 +26,7 @@ PROBE_JS = r"""
   function tick(now) {
     frames++;
     if (now - last >= 2000) {
-      var body = JSON.stringify({fps: frames * 1000 / (now - last), renderer: renderer, errors: errors});
+      var body = JSON.stringify({fps: frames * 1000 / (now - last), renderer: renderer, errors: errors, conn: connState()});
       try { fetch("/__aw/report", {method: "POST", body: body, keepalive: true}); } catch (e) {}
       frames = 0; last = now;
     }
@@ -53,8 +56,10 @@ class Stats:
         self.reports = []          # (ts, fps)
         self.renderer = ""
         self.page_errors = 0
+        self.conn_state = ""       # the page's own connection pill, "" when it has none
         self.upstream = []         # (ts, status)
         self.last_ok = 0.0
+        self.ok_total = 0          # successful upstream requests since the page was (re)loaded
         self.last_error = ""
         self.last_ping = 0.0       # the shell page's own 3 s poll: proves CEF is alive
 
@@ -62,14 +67,17 @@ class Stats:
         with self.lock:
             self.reports, self.upstream = [], []
             self.renderer, self.page_errors, self.last_ok, self.last_error = "", 0, 0.0, ""
+            self.conn_state = ""
+            self.ok_total = 0
             self.last_ping = 0.0
 
-    def record_report(self, fps, renderer, errors):
+    def record_report(self, fps, renderer, errors, conn=""):
         with self.lock:
             self.reports.append((time.time(), float(fps)))
             self.reports = self.reports[-600:]
             self.renderer = str(renderer)[:200]
             self.page_errors = int(errors)
+            self.conn_state = str(conn or "")[:40]
 
     def record_ping(self):
         with self.lock:
@@ -82,6 +90,7 @@ class Stats:
             self.upstream = [u for u in self.upstream if now - u[0] < 120]
             if 200 <= status < 400:
                 self.last_ok = now
+                self.ok_total += 1
             else:
                 self.last_error = error or ("upstream %s" % status)
 
@@ -97,6 +106,8 @@ class Stats:
                 "page_reports": len(recent),
                 "last_report_age_s": round(now - self.reports[-1][0], 1) if self.reports else None,
                 "page_errors": self.page_errors,
+                "conn_state": self.conn_state,
+                "upstream_ok_total": self.ok_total,
                 "upstream_ok": sum(1 for s in ups if 200 <= s < 400),
                 "upstream_bad": sum(1 for s in ups if not 200 <= s < 400),
                 "last_ok_age_s": round(now - self.last_ok, 1) if self.last_ok else None,
@@ -136,7 +147,7 @@ def make_relay(stats, upstream_base, read_key, port):
             if self.path == "/__aw/report":
                 try:
                     d = json.loads(body)
-                    stats.record_report(d.get("fps", 0), d.get("renderer", ""), d.get("errors", 0))
+                    stats.record_report(d.get("fps", 0), d.get("renderer", ""), d.get("errors", 0), d.get("conn", ""))
                 except (ValueError, TypeError):
                     pass
                 return self._send(204)
@@ -157,11 +168,15 @@ def make_relay(stats, upstream_base, read_key, port):
             self.send_header("Connection", "close")
             self.end_headers()
             self.close_connection = True
+            last_rec = time.time()
             try:
                 while True:
                     line = resp.readline()
                     if not line:
                         break
+                    if time.time() - last_rec >= 10:   # a long-lived stream is still upstream traffic
+                        stats.record_upstream(resp.status)
+                        last_rec = time.time()
                     self.wfile.write(line)
                     self.wfile.flush()
             except OSError:

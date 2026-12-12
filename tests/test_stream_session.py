@@ -455,7 +455,8 @@ def test_verify_reports_each_layer_separately_and_never_ok_by_default(host_agent
         return real(kind, data)
     st.ws.request = req
     monkeypatch.setattr(agent, "process_table", lambda: ({99: (1.0, 2048)}, {}))
-    st.stats.record_report(30, "ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro)", 0)
+    st.stats.record_report(30, "ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro)", 0, "live")
+    st.stats.record_upstream(200)
     out = agent.verify(st, sample_s=0)
     assert out["websocket"]["ok"] and out["websocket"]["bytes_advancing"] and out["page"]["ok"]
     assert out["process"]["ok"] and out["ok"] is True
@@ -473,6 +474,92 @@ def test_verify_fails_when_bytes_are_flat_or_the_renderer_is_software(host_agent
     out = agent.verify(st, sample_s=0)
     assert out["websocket"]["bytes_advancing"] is False and out["websocket"]["ok"] is False
     assert out["page"]["ok"] is False and out["ok"] is False
+
+
+def _healthy_stream(host_agent, tmp_path, monkeypatch):
+    st = add(host_agent, tmp_path, "office", 0, KEY)
+    monkeypatch.setattr(st, "alive", lambda: True)
+    st.pid = 99
+    st.ws = FakeWs()
+    st.ws.active = True
+    st.baseline = {"renderTotalFrames": 0, "renderSkippedFrames": 0, "outputTotalFrames": 0, "outputSkippedFrames": 0}
+    ticks = iter([{"outputBytes": 1000}, {"outputBytes": 90000}])
+    real = st.ws.request
+
+    def req(kind, data=None):
+        if kind == "GetStreamStatus":
+            return {"outputActive": True, "outputReconnecting": False, **next(ticks)}
+        return real(kind, data)
+    st.ws.request = req
+    monkeypatch.setattr(agent, "process_table", lambda: ({99: (1.0, 2048)}, {}))
+    return st
+
+
+GPU = "ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro)"
+
+
+def test_verify_fails_when_the_page_has_no_successful_upstream_even_at_full_fps(host_agent, tmp_path, monkeypatch):
+    """The 2026-12-12 incident: every asset 403ed, the page drew ~29 fps of an empty scene, verify said ok."""
+    st = _healthy_stream(host_agent, tmp_path, monkeypatch)
+    st.stats.record_report(29.5, GPU, 0, "connecting")
+    st.stats.record_upstream(403, "upstream 403 GET /api/apps/the-aw-office/gestures.js")
+    out = agent.verify(st, sample_s=0)
+    assert out["websocket"]["ok"] is True                  # the encoder itself is fine
+    assert out["page"]["ok"] is False and out["ok"] is False
+    assert out["page"]["upstream_ok_total"] == 0 and out["page"]["upstream_bad"] == 1
+    assert "gestures.js" in out["page"]["error"]
+
+
+def test_verify_fails_when_the_page_is_stuck_connecting_despite_upstream_ok(host_agent, tmp_path, monkeypatch):
+    st = _healthy_stream(host_agent, tmp_path, monkeypatch)
+    st.stats.record_upstream(200)
+    st.stats.record_report(30, GPU, 0, "connecting")
+    out = agent.verify(st, sample_s=0)
+    assert out["page"]["ok"] is False and out["ok"] is False
+    assert out["page"]["conn_state"] == "connecting" and "CONNECTING" in out["page"]["error"]
+
+
+@pytest.mark.parametrize("pill", ["unreachable", "unconfigured"])
+def test_verify_fails_on_office_upstream_outage_even_with_relay_200s(host_agent, tmp_path, monkeypatch, pill):
+    st = _healthy_stream(host_agent, tmp_path, monkeypatch)
+    st.stats.record_upstream(200)                          # SSE heartbeats still answer 200
+    st.stats.record_report(30, GPU, 0, pill)
+    out = agent.verify(st, sample_s=0)
+    assert out["page"]["ok"] is False and out["ok"] is False and pill.upper() in out["page"]["error"]
+
+
+def test_verify_passes_for_a_page_that_loaded_once_and_only_animates(host_agent, tmp_path, monkeypatch):
+    import time
+    st = _healthy_stream(host_agent, tmp_path, monkeypatch)
+    st.stats.record_upstream(200)
+    real = time.time()
+    monkeypatch.setattr(time, "time", lambda: real + 61)   # the load is older than any sliding window
+    st.stats.record_report(30, GPU, 0, "")
+    out = agent.verify(st, sample_s=0)
+    assert out["page"]["upstream_ok"] == 0 and out["page"]["upstream_ok_total"] == 1
+    assert out["page"]["ok"] is True
+
+
+def test_verify_passes_when_page_upstream_ok_and_pill_is_live_or_absent(host_agent, tmp_path, monkeypatch):
+    st = _healthy_stream(host_agent, tmp_path, monkeypatch)
+    st.stats.record_upstream(200)
+    st.stats.record_report(30, GPU, 0, "")                 # a page without a connection pill
+    assert agent.verify(st, sample_s=0)["page"]["ok"] is True
+
+
+def test_probe_reports_the_connection_pill_and_the_report_endpoint_stores_it():
+    import relay
+    assert 'getElementById("conn")' in relay.PROBE_JS and "conn: connState()" in relay.PROBE_JS
+    stats = relay.Stats()
+    srv = relay.make_relay(stats, "http://127.0.0.1:1", lambda: "k", 0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        body = json.dumps({"fps": 30, "renderer": GPU, "errors": 0, "conn": "connecting"}).encode()
+        urllib.request.urlopen(urllib.request.Request(
+            "http://127.0.0.1:%d/__aw/report" % srv.server_address[1], data=body, method="POST"))
+    finally:
+        srv.shutdown()
+    assert stats.snapshot()["conn_state"] == "connecting"
 
 
 def test_verify_with_obs_down_names_the_failure(host_agent, tmp_path, monkeypatch):
