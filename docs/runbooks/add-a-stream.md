@@ -61,8 +61,10 @@ A page that plays sound needs `&sound=1` in its `page_url` (for example
 
 When the page plays the DJ live stream, the scoped page key needs GET-only
 access to more than the page itself. For the Office with `sound=1`, add these to
-the key's scope (Settings, Integrations, API scopes; `PUT /api/settings/api-scopes/{id}`),
-exact paths only, `methods: ["GET"]`:
+the key's existing scope (Settings, Integrations, API scopes). `PUT
+/api/settings/api-scopes/{id}` replaces the whole `rules` list, so send it with
+the existing rules preserved (dropping `/` makes the page return 403 on the next
+load). Exact paths only, `methods: ["GET"]`:
 
 | App | Path | Why |
 |---|---|---|
@@ -73,8 +75,11 @@ exact paths only, `methods: ["GET"]`:
 
 Without the `dj` rule the relay logs `upstream 403 GET /api/apps/dj/live.m3u8`
 and `obs_verify` reports `audio.silent: true`. The relay re-reads the scope per
-request, so no stream restart is needed; if the page does not retry, reload the
-browser source (for the Office, the `office_reload_clients` tool).
+request, so no stream restart is needed. If the page does not retry, refresh the
+OBS browser source directly. `office_reload_clients` only reaches an Office page
+that loaded `/reload.js` through its GET scope; add `/reload.js` (app
+`the-aw-office`) to the scope before page load if you want remote reload. The
+tool reloads all open Office clients in the workspace.
 
 ## 3. Check the result
 
