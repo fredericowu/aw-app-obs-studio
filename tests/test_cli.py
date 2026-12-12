@@ -60,15 +60,24 @@ def test_bench_and_status_paths(monkeypatch):
                     ("GET", "/status?stream=radio"), ("GET", "/streams")]
 
 
-def test_merge_dj_rule_adds_only_the_missing_paths_and_is_idempotent():
+def test_merge_dj_rule_adds_a_separate_get_only_rule_and_is_idempotent():
     base = [{"app": "the-aw-office", "paths": ["/"], "methods": ["GET"]}]
     merged, changed = obs_studio.merge_dj_rule(base)
     assert changed and merged[0] == base[0]
     assert merged[1] == {"app": "dj", "paths": ["/live.m3u8", "/segment"], "methods": ["GET"]}
     again, changed2 = obs_studio.merge_dj_rule(merged)
     assert not changed2 and again == merged
-    partial, changed3 = obs_studio.merge_dj_rule([{"app": "dj", "paths": ["/segment", "/x"]}])
-    assert changed3 and partial[0]["paths"] == ["/segment", "/x", "/live.m3u8"]
+
+
+def test_merge_dj_rule_never_widens_an_existing_dj_rule():
+    existing = {"app": "dj", "paths": ["/requests"], "methods": ["POST"]}
+    merged, changed = obs_studio.merge_dj_rule([existing])
+    assert changed and merged[0] == existing            # POST /requests stays POST-only, no GET /requests
+    assert merged[1] == {"app": "dj", "paths": ["/live.m3u8", "/segment"], "methods": ["GET"]}
+    partial, _ = obs_studio.merge_dj_rule([{"app": "dj", "paths": ["/segment"], "methods": ["GET"]}])
+    assert partial[1]["paths"] == ["/live.m3u8"]
+    covered, changed3 = obs_studio.merge_dj_rule([{"app": "dj", "paths": ["/*"]}])
+    assert not changed3 and len(covered) == 1
 
 
 def test_ensure_scope_puts_once_and_dry_run_writes_nothing(monkeypatch, capsys):

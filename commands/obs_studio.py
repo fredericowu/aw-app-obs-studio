@@ -98,21 +98,32 @@ def _core_call(method: str, path: str, body: dict | None = None) -> tuple[int, d
         return exc.code, {}
 
 
+def _covers(rule: dict, path: str) -> bool:
+    methods = rule.get("methods")
+    if methods is not None and "GET" not in methods:
+        return False
+    return any(p == path or (p.endswith("/*") and path.startswith(p[:-1])) for p in rule.get("paths", []))
+
+
+def _covers(rule: dict, path: str) -> bool:
+    """Does this rule already let GET reach ``path`` on the dj app (exact or ``/*`` prefix)."""
+    if rule.get("app") != DJ_RULE["app"]:
+        return False
+    methods = rule.get("methods")
+    if methods is not None and "GET" not in [m.upper() for m in methods]:
+        return False
+    return any(p == path or (p.endswith("/*") and path.startswith(p[:-1])) for p in rule.get("paths", []))
+
+
 def merge_dj_rule(rules: list) -> tuple[list, bool]:
-    """Add DJ_RULE's paths to the scope's rules; returns (rules, changed). Keeps
-    every other rule and path, and an existing dj rule's extra paths."""
+    """Add a separate GET-only dj rule for the HLS paths no rule covers. Existing
+    rules are never edited: the matcher applies every method of a rule to every
+    path in it, so widening one would grant unrelated method/path pairs."""
     out = [dict(r) for r in rules]
-    for rule in out:
-        if rule.get("app") == DJ_RULE["app"]:
-            missing = [p for p in DJ_RULE["paths"] if p not in rule.get("paths", [])]
-            methods = rule.get("methods")
-            if not missing and (methods is None or "GET" in methods):
-                return out, False
-            rule["paths"] = list(rule.get("paths", [])) + missing
-            if methods is not None and "GET" not in methods:
-                rule["methods"] = list(methods) + ["GET"]
-            return out, True
-    out.append(dict(DJ_RULE, paths=list(DJ_RULE["paths"]), methods=list(DJ_RULE["methods"])))
+    missing = [p for p in DJ_RULE["paths"] if not any(_covers(r, p) for r in out)]
+    if not missing:
+        return out, False
+    out.append({"app": DJ_RULE["app"], "paths": missing, "methods": ["GET"]})
     return out, True
 
 

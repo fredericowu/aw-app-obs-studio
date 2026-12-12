@@ -524,6 +524,39 @@ def test_verify_flags_a_scope_that_blocks_the_dj_audio_paths(host_agent, tmp_pat
     assert "live.m3u8" in out["audio"]["error"]
 
 
+def test_verify_reports_a_rejected_page_key_apart_from_a_scope_block(host_agent, tmp_path, monkeypatch):
+    st = _healthy_stream(host_agent, tmp_path, monkeypatch)
+    st.cfg["audio"] = "page"
+    st.stats.record_report(29.5, GPU, 0, "live")
+    st.stats.record_upstream(200)
+    st.stats.record_upstream(401, "x", "/api/apps/dj/live.m3u8")
+    out = agent.verify(st, sample_s=0)
+    assert out["audio"]["ok"] is False and out["audio"]["blocked_paths"] == []
+    assert out["audio"]["rejected_paths"] == ["/api/apps/dj/live.m3u8"]
+    assert "rejected" in out["audio"]["error"] and "scope" not in out["audio"]["error"]
+
+
+def test_reasserting_a_spec_retries_the_binds_of_an_unbound_stream(host_agent, tmp_path, monkeypatch):
+    st = _healthy_stream(host_agent, tmp_path, monkeypatch)
+    body = {**st.cfg, "autostart": False}
+    st.cfg = agent.validate_cfg(body)
+    st.bound = False
+    monkeypatch.setattr(st, "alive", lambda: False)
+    assert agent.add_stream(body) is not st                 # recreated so the listeners are retried
+
+
+def test_a_401_is_a_rejected_key_not_a_scope_problem(host_agent, tmp_path, monkeypatch):
+    st = _healthy_stream(host_agent, tmp_path, monkeypatch)
+    st.cfg["audio"] = "page"
+    st.stats.record_report(29.5, GPU, 0, "live")
+    st.stats.record_upstream(200)
+    st.stats.record_upstream(401, "upstream 401", "/api/apps/dj/live.m3u8")
+    out = agent.verify(st, sample_s=0)
+    assert out["audio"]["ok"] is False and out["ok"] is False
+    assert out["audio"]["blocked_paths"] == [] and out["audio"]["rejected_paths"] == ["/api/apps/dj/live.m3u8"]
+    assert "rejected (401)" in out["audio"]["error"] and "scope" not in out["audio"]["error"]
+
+
 def test_audio_blocked_paths_are_ignored_when_the_stream_has_no_audio(host_agent, tmp_path, monkeypatch):
     st = _healthy_stream(host_agent, tmp_path, monkeypatch)
     st.cfg["audio"] = "off"
@@ -539,6 +572,7 @@ def test_reasserting_an_unchanged_spec_succeeds_while_the_stream_runs(host_agent
     st = _healthy_stream(host_agent, tmp_path, monkeypatch)
     body = {**st.cfg, "autostart": False}
     st.cfg = agent.validate_cfg(body)                      # as save_stream persisted it
+    st.bound = True
     assert agent.add_stream(body) is st
     with pytest.raises(ValueError, match="is running"):
         agent.add_stream({**body, "audio": "off" if body.get("audio") == "page" else "page"})

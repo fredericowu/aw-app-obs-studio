@@ -131,7 +131,7 @@ def add_stream(body):
     with LOCK:
         cfg = validate_cfg(body)
         old = STREAMS.get(cfg["id"])
-        if old is not None and cfg == old.cfg:
+        if old is not None and old.bound and cfg == old.cfg:
             return old  # re-asserting the registry's spec is a no-op, also while it runs
         if old is not None:
             if old.alive():
@@ -348,9 +348,14 @@ def verify(s, sample_s=3.0):
     # other layer green: name it as its own failing layer instead of silent audio.
     audio_on = s.cfg.get("audio", "off") == "page"
     blocked = list(page.get("denied_paths") or []) if audio_on else []
+    rejected = list(page.get("rejected_paths") or []) if audio_on else []
     out["audio"] = {"mode": s.cfg.get("audio", "off"), "silent": s.wd.silent,
-                    "blocked_paths": blocked, "ok": bool(not s.wd.silent and not blocked)}
-    if blocked:
+                    "blocked_paths": blocked, "rejected_paths": rejected,
+                    "ok": bool(not s.wd.silent and not blocked and not rejected)}
+    if rejected:
+        out["audio"]["error"] = ("the page key was rejected (401) on %s: the key is invalid or revoked, "
+                                 "re-sync it (obs_stream_sync_secrets)" % ", ".join(rejected[:4]))
+    elif blocked:
         out["audio"]["error"] = ("the page key's scope blocks %s: add them to the key's scope "
                                  "(runbook add-a-stream, 'ensure-scope')" % ", ".join(blocked[:4]))
     out["ok"] = bool(out["process"]["ok"] and ws_layer["ok"] and out["page"]["ok"]

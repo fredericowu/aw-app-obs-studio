@@ -58,7 +58,7 @@ class Stats:
         self.page_errors = 0
         self.conn_state = ""       # the page's own connection pill, "" when it has none
         self.upstream = []         # (ts, status)
-        self.denied = []           # (ts, path) of upstream 401/403: a scope that blocks the page
+        self.denied = []           # (ts, path, status) of upstream 401/403
         self.last_ok = 0.0
         self.ok_total = 0          # successful upstream requests since the page was (re)loaded
         self.last_error = ""
@@ -90,7 +90,7 @@ class Stats:
             self.upstream.append((now, status))
             self.upstream = [u for u in self.upstream if now - u[0] < 120]
             if status in (401, 403):
-                self.denied.append((now, str(path)[:80]))
+                self.denied.append((now, str(path)[:80], status))
             self.denied = [d for d in self.denied if now - d[0] < 120][-50:]
             if 200 <= status < 400:
                 self.last_ok = now
@@ -114,7 +114,8 @@ class Stats:
                 "upstream_ok_total": self.ok_total,
                 "upstream_ok": sum(1 for s in ups if 200 <= s < 400),
                 "upstream_bad": sum(1 for s in ups if not 200 <= s < 400),
-                "denied_paths": sorted({p for t, p in self.denied if now - t <= 120.0 and p}),
+                "denied_paths": sorted({p for t, p, c in self.denied if now - t <= 120.0 and p and c == 403}),
+                "rejected_paths": sorted({p for t, p, c in self.denied if now - t <= 120.0 and p and c == 401}),
                 "last_ok_age_s": round(now - self.last_ok, 1) if self.last_ok else None,
                 "last_error": self.last_error,
                 "shell_ping_age_s": round(now - self.last_ping, 1) if self.last_ping else None,
