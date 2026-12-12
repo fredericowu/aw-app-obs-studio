@@ -510,6 +510,40 @@ def test_verify_fails_when_the_page_has_no_successful_upstream_even_at_full_fps(
     assert "gestures.js" in out["page"]["error"]
 
 
+def test_verify_flags_a_scope_that_blocks_the_dj_audio_paths(host_agent, tmp_path, monkeypatch):
+    """audio=page with the scope 403ing the DJ playlist: a failing audio layer naming the path, not silence."""
+    st = _healthy_stream(host_agent, tmp_path, monkeypatch)
+    st.cfg["audio"] = "page"
+    st.stats.record_report(29.5, GPU, 0, "live")
+    st.stats.record_upstream(200)
+    st.stats.record_upstream(403, "upstream 403 GET /api/apps/dj/live.m3u8", "/api/apps/dj/live.m3u8")
+    out = agent.verify(st, sample_s=0)
+    assert out["page"]["ok"] is True                         # the scene itself loads
+    assert out["audio"]["ok"] is False and out["ok"] is False
+    assert out["audio"]["blocked_paths"] == ["/api/apps/dj/live.m3u8"]
+    assert "live.m3u8" in out["audio"]["error"]
+
+
+def test_audio_blocked_paths_are_ignored_when_the_stream_has_no_audio(host_agent, tmp_path, monkeypatch):
+    st = _healthy_stream(host_agent, tmp_path, monkeypatch)
+    st.cfg["audio"] = "off"
+    st.stats.record_report(29.5, GPU, 0, "live")
+    st.stats.record_upstream(200)
+    st.stats.record_upstream(403, "x", "/api/apps/dj/live.m3u8")
+    out = agent.verify(st, sample_s=0)
+    assert out["audio"]["ok"] is True and out["audio"]["blocked_paths"] == []
+
+
+def test_reasserting_an_unchanged_spec_succeeds_while_the_stream_runs(host_agent, tmp_path, monkeypatch):
+    """obs_stream_reconcile must be safe on a live stream; a changed spec still needs a stop."""
+    st = _healthy_stream(host_agent, tmp_path, monkeypatch)
+    body = {**st.cfg, "autostart": False}
+    st.cfg = agent.validate_cfg(body)                      # as save_stream persisted it
+    assert agent.add_stream(body) is st
+    with pytest.raises(ValueError, match="is running"):
+        agent.add_stream({**body, "audio": "off" if body.get("audio") == "page" else "page"})
+
+
 def test_verify_fails_when_the_page_is_stuck_connecting_despite_upstream_ok(host_agent, tmp_path, monkeypatch):
     st = _healthy_stream(host_agent, tmp_path, monkeypatch)
     st.stats.record_upstream(200)

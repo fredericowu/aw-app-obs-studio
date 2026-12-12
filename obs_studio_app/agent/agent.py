@@ -131,6 +131,8 @@ def add_stream(body):
     with LOCK:
         cfg = validate_cfg(body)
         old = STREAMS.get(cfg["id"])
+        if old is not None and cfg == old.cfg:
+            return old  # re-asserting the registry's spec is a no-op, also while it runs
         if old is not None:
             if old.alive():
                 raise ValueError("stream %s is running; stop it before changing it" % cfg["id"])
@@ -342,8 +344,17 @@ def verify(s, sample_s=3.0):
         out["page"]["error"] = "page has no successful upstream request (%s)" % (page["last_error"] or "none seen")
     elif stuck:
         out["page"]["error"] = "page pill is %s, not live" % conn.upper()
-    out["audio"] = {"mode": s.cfg.get("audio", "off"), "silent": s.wd.silent}
-    out["ok"] = bool(out["process"]["ok"] and ws_layer["ok"] and out["page"]["ok"] and not s.wd.silent)
+    # A scope that 403s the page's audio paths (the DJ HLS playlist) leaves it mute with every
+    # other layer green: name it as its own failing layer instead of silent audio.
+    audio_on = s.cfg.get("audio", "off") == "page"
+    blocked = list(page.get("denied_paths") or []) if audio_on else []
+    out["audio"] = {"mode": s.cfg.get("audio", "off"), "silent": s.wd.silent,
+                    "blocked_paths": blocked, "ok": bool(not s.wd.silent and not blocked)}
+    if blocked:
+        out["audio"]["error"] = ("the page key's scope blocks %s: add them to the key's scope "
+                                 "(runbook add-a-stream, 'ensure-scope')" % ", ".join(blocked[:4]))
+    out["ok"] = bool(out["process"]["ok"] and ws_layer["ok"] and out["page"]["ok"]
+                     and out["audio"]["ok"])
     return out
 
 

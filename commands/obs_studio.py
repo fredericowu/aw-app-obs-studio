@@ -28,6 +28,7 @@ aw-workspace-cli obs-studio screenshot <stream>
 aw-workspace-cli obs-studio start <stream> [--takeover] [--rtmp-server URL]
 aw-workspace-cli obs-studio stop <stream>
 aw-workspace-cli obs-studio verify <stream>
+aw-workspace-cli obs-studio ensure-scope [<scope-name>] [--dry-run]
 
 A stream id is required wherever a command acts on one stream; there is no
 default stream. State is one of: host_offline, host_not_found, setup_error,
@@ -35,6 +36,9 @@ not_installed, installing, stale, unreachable; per stream: stopped, starting,
 running (OBS up, not streaming), sending, covered, retrying, silent,
 setup_error. Only 'sending' means the stream is verified sending; `start`
 against a real ingest needs --takeover and never stops another streamer.
+ensure-scope idempotently adds the DJ HLS paths (GET /live.m3u8, /segment on app
+`dj`) to the page key's scope (default office-live-read) with the workspace key
+from .env; it never prints a key and never removes a rule.
 """
 PREFIX = "/api/apps/obs-studio"
 
@@ -74,6 +78,63 @@ def _call(method: str, path: str, timeout: int = 28, body: dict | None = None) -
             return exc.code, json.loads(exc.read() or b"{}")
         except ValueError:
             return exc.code, {}
+
+
+DJ_RULE = {"app": "dj", "paths": ["/live.m3u8", "/segment"], "methods": ["GET"]}
+
+
+def _core_call(method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
+    """A framework route (not under the app prefix), with the workspace key."""
+    key = os.environ.get("AW_WORKSPACE_API_KEY") or _env_file_value("AW_WORKSPACE_API_KEY")
+    headers = {"X-Api-Key": key} if key else {}
+    data = json.dumps(body).encode() if body is not None else None
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(_base() + path, method=method, headers=headers, data=data)
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:  # noqa: S310
+            return resp.status, json.loads(resp.read() or b"{}")
+    except urllib.error.HTTPError as exc:
+        return exc.code, {}
+
+
+def merge_dj_rule(rules: list) -> tuple[list, bool]:
+    """Add DJ_RULE's paths to the scope's rules; returns (rules, changed). Keeps
+    every other rule and path, and an existing dj rule's extra paths."""
+    out = [dict(r) for r in rules]
+    for rule in out:
+        if rule.get("app") == DJ_RULE["app"]:
+            missing = [p for p in DJ_RULE["paths"] if p not in rule.get("paths", [])]
+            methods = rule.get("methods")
+            if not missing and (methods is None or "GET" in methods):
+                return out, False
+            rule["paths"] = list(rule.get("paths", [])) + missing
+            if methods is not None and "GET" not in methods:
+                rule["methods"] = list(methods) + ["GET"]
+            return out, True
+    out.append(dict(DJ_RULE, paths=list(DJ_RULE["paths"]), methods=list(DJ_RULE["methods"])))
+    return out, True
+
+
+def _ensure_scope(rest: list[str]) -> int:
+    name = next((a for a in rest if not a.startswith("-")), "office-live-read")
+    code, listing = _core_call("GET", "/api/settings/api-scopes")
+    if code != 200:
+        print(f"obs-studio: could not read scopes ({code}): needs the workspace key", file=sys.stderr)
+        return 1
+    scope = next((s for s in listing.get("scopes", []) if s.get("name") == name), None)
+    if scope is None:
+        print(f"obs-studio: no scope named '{name}'", file=sys.stderr)
+        return 1
+    rules, changed = merge_dj_rule(scope.get("rules") or [])
+    if changed and "--dry-run" not in rest:
+        code, _ = _core_call("PUT", f"/api/settings/api-scopes/{scope['id']}", {"rules": rules})
+        if code != 200:
+            print(f"obs-studio: scope update refused ({code})", file=sys.stderr)
+            return 1
+    print(json.dumps({"scope": name, "changed": changed,
+                      "applied": changed and "--dry-run" not in rest}, indent=2))
+    return 0
 
 
 def _format(st: dict) -> str:
@@ -166,6 +227,8 @@ def run(argv: list[str]) -> int:
         return _action(verb, args[1:])
     if verb == "streams":
         return _streams(args[1:])
+    if verb == "ensure-scope":
+        return _ensure_scope(args[1:])
     if verb != "status":
         print(USAGE)
         return 0 if not args or verb in ("-h", "--help", "help") else 2
