@@ -52,6 +52,30 @@ settings only. This creates `~/.aw-obs-studio/streams/<id>/` (0700) on the Mac:
 `stream.json`, `secrets/`, `home/` (the stream's private OBS config), `logs/`,
 `shots/`, `bench/`.
 
+`page_url` and `audio` are per-stream registry fields, not global settings: each
+stream carries its own page URL (including query flags) and its own audio mode.
+A page that plays sound needs `&sound=1` in its `page_url` (for example
+`.../the-aw-office/?source=live&sound=1`) together with `--audio page`.
+
+### Scoped page key and `sound=1` (DJ HLS audio)
+
+When the page plays the DJ live stream, the scoped page key needs GET-only
+access to more than the page itself. For the Office with `sound=1`, add these to
+the key's scope (Settings, Integrations, API scopes; `PUT /api/settings/api-scopes/{id}`),
+exact paths only, `methods: ["GET"]`:
+
+| App | Path | Why |
+|---|---|---|
+| `the-aw-office` | `/dj.js`, `/api/dj` | DJ module and now-playing |
+| `the-aw-office` | `/vendor/hls-1.7.5.min.js` | hls.js, which plays the HLS audio |
+| `dj` | `/live.m3u8` | the live playlist (`/api/apps/dj/live.m3u8`) |
+| `dj` | `/segment` | the audio segments (`/api/apps/dj/segment?n=<N>`, query ignored by matching) |
+
+Without the `dj` rule the relay logs `upstream 403 GET /api/apps/dj/live.m3u8`
+and `obs_verify` reports `audio.silent: true`. The relay re-reads the scope per
+request, so no stream restart is needed; if the page does not retry, reload the
+browser source (for the Office, the `office_reload_clients` tool).
+
 ## 3. Check the result
 
     aw-workspace-cli obs-studio streams list
