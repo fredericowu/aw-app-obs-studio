@@ -98,3 +98,20 @@ A separate decision, per stream, by the owner. Follow
 
 `obs_stream_remove <id>` (refuses while its OBS runs; `obs_stop` first). It deletes
 the stream's directory on the Mac, including its OBS-held key copy.
+
+## Troubleshooting: Office page stuck on CONNECTING with an empty scene
+
+`obs_status` shows `page.upstream_ok: 0` and a `last_error` such as
+`upstream 403 GET /api/apps/the-aw-office/gestures.js`, while `page_fps` is
+still ~30 (fps only proves the canvas repaints, not that the page has data).
+The scoped read key's scope (Settings > Integrations > API scopes,
+`office-live-read`) does not list every path the page fetches. The scope is
+workspace state, not code: when the Office adds a file or endpoint, add it to
+the scope. The `?source=live` page needs, GET only: `/`, `/index.html`,
+`/app.js`, `/live.js`, `/inspect.js`, `/characters.js`, `/editor.js`,
+`/wardrobe.js`, `/gestures.js`, `/dj.js`, `/style.css`,
+`/vendor/three.module.js`, `/events.json`, `/characters.json`, `/api/poll`,
+`/api/stream`, `/api/tower`, `/api/appearance`, `/api/dj`.
+`obs_verify` now fails the page layer when `upstream_ok` is 0 or the page's
+connection pill is still `connecting`/`reconnecting`, and names the last error.
+
