@@ -545,6 +545,18 @@ def test_reasserting_a_spec_retries_the_binds_of_an_unbound_stream(host_agent, t
     assert agent.add_stream(body) is not st                 # recreated so the listeners are retried
 
 
+def test_a_denied_non_audio_path_does_not_fail_the_audio_layer(host_agent, tmp_path, monkeypatch):
+    """/reload.js 403 only loses the remote reload; it is page.upstream_bad, not an audio failure."""
+    st = _healthy_stream(host_agent, tmp_path, monkeypatch)
+    st.cfg["audio"] = "page"
+    st.stats.record_report(29.5, GPU, 0, "live")
+    st.stats.record_upstream(200)
+    st.stats.record_upstream(403, "x", "/api/apps/the-aw-office/reload.js")
+    out = agent.verify(st, sample_s=0)
+    assert out["audio"]["ok"] is True and out["audio"]["blocked_paths"] == [] and out["ok"] is True
+    assert out["page"]["upstream_bad"] == 1
+
+
 def test_a_401_is_a_rejected_key_not_a_scope_problem(host_agent, tmp_path, monkeypatch):
     st = _healthy_stream(host_agent, tmp_path, monkeypatch)
     st.cfg["audio"] = "page"
