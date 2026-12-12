@@ -99,7 +99,7 @@ GET only, exact paths). It is workspace state (DB `api_scopes`), not app code, s
 a new Office file or the DJ audio paths must be added to it. With `sound=1` the
 scope needs `/dj.js`, `/api/dj`, `/vendor/hls-1.7.5.min.js` (app `the-aw-office`),
 `/live.m3u8` and `/segment` (app `dj`), plus `/reload.js` for remote reload. The world-spec Office also needs `/layout.js`, `/worldsync.js`,
-`/worldrev.js`, `/world_and_rules.json`, `/catalogues/core.json` and `/api/world/structure`; all are in `ensure-scope`.
+`/worldrev.js`, `/world_and_rules.json` and `/catalogues/core.json`; all are in `ensure-scope`. `/api/world/structure` is deliberately NOT granted: Office denies scoped keys on it (404), so the page draws the bundled seed until Office adds a scoped-readable structure route.
 
     aw-workspace-cli obs-studio ensure-scope [name] [--dry-run]
 
