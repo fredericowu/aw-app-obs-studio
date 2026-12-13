@@ -343,18 +343,21 @@ TOOLS = [
             "rtmp_server": {"type": "string", "description": "rtmp(s) ingest URL; default is YouTube's. A 127.0.0.1 sink is a test target."},
             "youtube_broadcast_id": {"type": "string"},
             "audio": {"type": "string", "enum": ["off", "page"]},
-            "autostart": {"type": "boolean"}, **_VIDEO, **_HOST_PROP}},
+            "autostart": {"type": "boolean"},
+            "monitor": {"type": "boolean", "description": "Health monitor and automatic restarts for this stream (default true). false: never checked, alerted or restarted by the monitor or the Mac watchdog."},
+            **_VIDEO, **_HOST_PROP}},
     },
     {
         "name": "obs_stream_update",
         "description": "Edit a registered stream (page_url, audio, autostart, rtmp_server, secret NAMES, "
-                       "youtube_broadcast_id, video settings). id and slot never change. Refused while the "
-                       "stream runs (stop it first); the registry is rolled back if the Mac refuses. Secret "
+                       "youtube_broadcast_id, video settings, monitor). id and slot never change. Everything but "
+                       "monitor is refused while the stream runs (stop it first); monitor (per-stream health "
+                       "monitor and auto-restart opt-out) changes live; the registry is rolled back if the Mac refuses. Secret "
                        "NAMES only, never a key value. Empty string clears an optional field.",
         "inputSchema": {"type": "object", "required": ["stream"], "properties": {
             "stream": _STREAM,
             "page_url": {"type": "string"}, "audio": {"type": "string", "enum": ["off", "page"]},
-            "autostart": {"type": "boolean"}, "rtmp_server": {"type": "string"},
+            "autostart": {"type": "boolean"}, "monitor": {"type": "boolean"}, "rtmp_server": {"type": "string"},
             "page_key_secret": {"type": "string"}, "stream_key_secret": {"type": "string"},
             "youtube_broadcast_id": {"type": "string"}, **_VIDEO, **_HOST_PROP}},
     },

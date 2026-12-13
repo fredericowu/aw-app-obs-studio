@@ -560,7 +560,7 @@ class Stream:
                     "last_action_age_s": int(now - self.wd.last_action_at) if self.wd.last_action else None,
                     "next_restart_in_s": max(0, int(self.wd.next_restart_at - now))},
                 "audio": {"mode": self.cfg.get("audio", "off"), "silent": self.wd.silent},
-                "intended": bool(self.streaming),
+                "intended": bool(self.streaming), "monitor": self.cfg.get("monitor", True),
                 "restarts_last_hour": ledger.count(self.restart_stamps(), now),
                 "auto_restart_blocked": self.block_reason,
                 "error": self.last_error}

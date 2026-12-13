@@ -25,7 +25,7 @@ import ledger
 import streams as streams_mod  # noqa: E402
 import watchdog  # noqa: E402
 
-AGENT_VERSION = 4
+AGENT_VERSION = 5
 ROOT = os.path.expanduser("~/.aw-obs-studio")
 OBS_APP = os.path.join(ROOT, "OBS.app")
 OBS_BIN = os.path.join(OBS_APP, "Contents", "MacOS", "OBS")
@@ -72,6 +72,12 @@ def auto_restart_gate(s, now):
     monitor's /recover: ``auto_restart`` on, and fewer than the cap in the
     persisted rolling-hour ledger. The reason is kept on the stream so the
     snapshot (and so the monitor) can say why nothing was restarted."""
+    if s.cfg.get("monitor", True) is False:
+        why = "monitor is off for this stream"
+        if s.block_reason != why:
+            log("stream %s: automatic restart refused: %s" % (s.id, why))
+        s.block_reason = why
+        return False, why
     cfg = settings()
     ok, why = ledger.allowed(s.restart_stamps(), now, bool(cfg.get("auto_restart", True)),
                              int(cfg.get("restart_cap_per_hour", ledger.DEFAULT_CAP)))
@@ -104,6 +110,10 @@ def validate_cfg(body, existing=None):
     cfg = {"id": sid, "page_url": body["page_url"],
            "audio": body.get("audio") if body.get("audio") in ("off", "page") else "off",
            "autostart": bool(body.get("autostart", False))}
+    monitor = body.get("monitor", True)
+    if not isinstance(monitor, bool):
+        raise ValueError("monitor must be true or false")
+    cfg["monitor"] = monitor
     for k in ("width", "height", "fps", "bitrate_kbps"):
         v = body.get(k)
         if v is not None:
@@ -148,8 +158,16 @@ def add_stream(body):
     with LOCK:
         cfg = validate_cfg(body)
         old = STREAMS.get(cfg["id"])
-        if old is not None and old.bound and cfg == old.cfg:
-            return old  # re-asserting the registry's spec is a no-op, also while it runs
+        if old is not None and old.bound:
+            # ``monitor`` only gates the restart policy, so it changes live (also while it
+            # runs, and an older stream.json without the key counts as monitor=true)
+            rest = lambda c: {k: v for k, v in c.items() if k != "monitor"}  # noqa: E731
+            if rest(cfg) == rest(old.cfg):
+                if cfg["monitor"] != old.cfg.get("monitor", True):
+                    old.cfg["monitor"] = cfg["monitor"]
+                    save_stream(old.cfg)
+                    log("stream %s: monitor %s" % (old.id, "on" if cfg["monitor"] else "off"))
+                return old  # re-asserting the registry's spec is a no-op, also while it runs
         if old is not None:
             if old.alive():
                 raise ValueError("stream %s is running; stop it before changing it" % cfg["id"])
@@ -411,7 +429,8 @@ def verify(s, sample_s=3.0):
                    "last_error": page["last_error"], "conn_state": conn,
                    "last_ok_age_s": page.get("last_ok_age_s"),
                    "covered": s.page_covered(),
-                   "blocked_paths": [x for x in (page.get("denied_paths") or []) if not _is_audio_path(x)]}
+                   "blocked_paths": [x for x in (page.get("denied_paths") or []) if not _is_audio_path(x)],
+                   "rejected_paths": [x for x in (page.get("rejected_paths") or []) if not _is_audio_path(x)]}
     if no_access:
         out["page"]["error"] = NO_ACCESS_ERROR
     elif not upstream_ok:

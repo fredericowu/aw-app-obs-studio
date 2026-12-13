@@ -130,7 +130,8 @@ def with_streams(out: dict, registered: dict) -> dict:
                          streaming=h.get("streaming"), takeover=h.get("takeover"),
                          watchdog=h.get("watchdog"), audio=h.get("audio"), intended=h.get("intended"),
                          restarts_last_hour=h.get("restarts_last_hour"),
-                         auto_restart_blocked=h.get("auto_restart_blocked"))
+                         auto_restart_blocked=h.get("auto_restart_blocked"),
+                         monitor=spec.get("monitor", True))
             if h.get("error"):
                 entry["error"] = h["error"]
         merged[sid] = entry

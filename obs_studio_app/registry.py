@@ -18,7 +18,7 @@ STREAM_ID_RE = re.compile(r"^[a-z][a-z0-9-]{1,23}$")
 SECRET_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,80}$")
 MAX_SLOTS = 8
 VIDEO_KEYS = ("width", "height", "fps", "bitrate_kbps")
-EDITABLE = ("page_url", "audio", "autostart", "rtmp_server", "page_key_secret", "stream_key_secret",
+EDITABLE = ("page_url", "audio", "autostart", "monitor", "rtmp_server", "page_key_secret", "stream_key_secret",
             "youtube_broadcast_id") + VIDEO_KEYS
 
 
@@ -49,7 +49,10 @@ def _clean(spec: dict) -> dict:
     parts = urlsplit(page_url)
     if parts.scheme not in ("http", "https") or not parts.netloc:
         raise RegistryError("page_url must be an http(s) URL")
-    entry: dict = {"id": sid, "page_url": page_url,
+    monitor = spec.get("monitor", True)
+    if not isinstance(monitor, bool):
+        raise RegistryError("monitor must be true or false")
+    entry: dict = {"id": sid, "page_url": page_url, "monitor": monitor,
                    "audio": spec.get("audio") if spec.get("audio") in ("off", "page") else "off",
                    "autostart": bool(spec.get("autostart", False))}
     server = spec.get("rtmp_server")

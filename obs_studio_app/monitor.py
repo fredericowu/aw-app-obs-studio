@@ -66,11 +66,13 @@ def assess(verify: dict | None, sstate: dict, interval: float) -> dict:
         sstate["last_ok_total"] = total
     if proc.get("ok") and proc.get("uptime_s", 0) < START_GRACE_S:
         return {"kind": "starting", "code": "starting", "reason": "OBS started less than %d s ago" % START_GRACE_S}
-    scope = list(audio.get("rejected_paths") or []) + list(audio.get("blocked_paths") or [])
-    last_error = str(page.get("last_error") or "")
-    if scope or any(c in last_error for c in (" 401", " 403", "401 ", "403 ")):
+    # current evidence only: the agent lists the paths refused in its last 120 s. The relay's
+    # ``last_error`` text is NOT used: it stays set after traffic recovers and is overwritten
+    # by an unrelated later error, so it would mask (or miss) the real failure.
+    scope = [p for key in ("rejected_paths", "blocked_paths") for src in (audio, page) for p in (src.get(key) or [])]
+    if scope:
         return {"kind": "unrestartable", "code": "scope",
-                "reason": "the page key is refused (401/403) on " + (", ".join(scope[:4]) or last_error[:80])
+                "reason": "the page key is refused (401/403) on " + ", ".join(list(dict.fromkeys(scope))[:4])
                           + ": a restart cannot fix it; use Ensure scope or Re-sync secrets in Settings"}
     if not proc.get("ok"):
         return {"kind": "restartable", "code": "process", "reason": "OBS is not running"}
@@ -138,6 +140,9 @@ def decide(facts: dict, state: dict, now: float, cfg: dict) -> tuple[dict, list]
         ss = streams.setdefault(sid, {})
         if not f.get("registered"):
             continue
+        if f.get("monitor") is False:            # opted out per stream: never verified, alerted or restarted
+            streams[sid] = {"last_checked": now, "monitor": False}
+            continue
         if f.get("state") == "missing_on_host":
             if f.get("autostart"):
                 actions += _alert(ss, "missing", "OBS stream '%s' is registered but missing on the Mac: Reconcile it in Settings." % sid)
@@ -186,7 +191,9 @@ def decide(facts: dict, state: dict, now: float, cfg: dict) -> tuple[dict, list]
             ep["attempts"] += 1
             ep["last_attempt_at"] = now
             actions.append({"type": "recover", "stream": sid})
-            actions.append({"type": "alert", "text": "OBS stream '%s' is unhealthy (%s): restarting it (attempt %d of 2)."
+            # sent by run_once only once the agent accepted the recover (``for_recover``)
+            actions.append({"type": "alert", "for_recover": sid,
+                            "text": "OBS stream '%s' is unhealthy (%s): restarting it (attempt %d of 2)."
                             % (sid, found["reason"], ep["attempts"])})
         elif ep["attempts"] >= 2 and now - ep["last_attempt_at"] >= interval:
             ep["failed"] = True
@@ -264,11 +271,13 @@ def gather(cfg: dict, config: dict, sleep=time.sleep, state: dict | None = None)
              "shipped_agent_version": host.shipped_agent_version(), "streams": {}}
     for sid, entry in (st.get("streams") or {}).items():
         f = {"registered": bool(entry.get("registered")), "autostart": bool((reg.get(sid) or {}).get("autostart")),
+             "monitor": (reg.get(sid) or {}).get("monitor", True) is not False,
              "state": entry.get("state"),
              "intended": (entry["intended"] if entry.get("intended") is not None else entry.get("streaming")) is True,
              "restarts_last_hour": entry.get("restarts_last_hour") or 0,
              "auto_restart_blocked": entry.get("auto_restart_blocked") or "", "error": entry.get("error")}
-        if facts["host_state"] not in HOST_SKIP and f["registered"] and f["intended"] and f["state"] != "missing_on_host":
+        if facts["host_state"] not in HOST_SKIP and f["registered"] and f["monitor"] and f["intended"] \
+                and f["state"] != "missing_on_host":
             try:
                 f["verify"] = host.stream_verify(sid)
                 prior = copy.deepcopy(((state or {}).get("streams") or {}).get(sid) or {})
@@ -288,7 +297,7 @@ def run_once(config: dict, now: float | None = None, sleep=time.sleep) -> dict:
     facts = gather(cfg, config, sleep, state)
     pushed = state.get("pushed") or {}
     want = {"auto_restart": cfg["auto_restart"], "restart_cap_per_hour": cfg["restart_cap_per_hour"],
-            "agent_version": facts.get("agent_version")}
+            "agent_version": facts.get("agent_version"), "remote_host_id": cfg["remote_host_id"]}
     if facts["host_state"] not in HOST_SKIP and pushed != want and facts.get("agent_version"):
         try:
             host.agent_settings(cfg["auto_restart"], cfg["restart_cap_per_hour"])
@@ -296,13 +305,17 @@ def run_once(config: dict, now: float | None = None, sleep=time.sleep) -> dict:
         except host.AgentError as exc:
             log.warning("obs monitor: could not push the restart policy: %s", exc)
     state, actions = decide(facts, state, now, cfg)
+    refused = set()
     for act in list(actions):
         if act["type"] == "recover":
             try:
                 host.stream_recover(act["stream"])
             except (host.AgentError, remote_host.HostOffline, remote_host.HostCommandFailed) as exc:
+                refused.add(act["stream"])
                 state, more = after_recover(state, act["stream"], str(exc))
                 actions += [{"type": "alert", "text": m["text"]} for m in more]
+    # a recover the Mac refused was never started: its "restarting it" notice is not sent
+    actions = [a for a in actions if not (a["type"] == "alert" and a.get("for_recover") in refused)]
     sent = [send_telegram(a["text"]) for a in actions if a["type"] == "alert"]
     state["last_run"] = {"at": now, "actions": [dict(a) for a in actions], "alerts_sent": sent}
     save_state(state)

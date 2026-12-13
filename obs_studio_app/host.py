@@ -125,7 +125,13 @@ def stream_put(spec: dict, max_streams: int, host_override: str | None = None) -
     """Create or update a stream on the Mac. The spec holds no secret."""
     agent_call("/settings", {"max_streams": int(max_streams)}, host_override)
     sid = registry.require_id(spec.get("id"))
-    return agent_call(f"/streams/{sid}", spec, host_override, method="PUT")
+    out = agent_call(f"/streams/{sid}", spec, host_override, method="PUT")
+    # an agent older than v5 drops the unknown ``monitor`` key: its watchdog would keep
+    # restarting a stream the owner opted out, so say so instead of pretending it took
+    if spec.get("monitor") is False and ((out.get("stream") or {}).get("monitor")) is not False:
+        raise AgentOutOfDate("agent out of date: it cannot honor monitor=false for this stream; "
+                             "Install / Update OBS in Settings")
+    return out
 
 
 class AgentOutOfDate(AgentError):
