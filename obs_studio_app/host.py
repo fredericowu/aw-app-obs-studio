@@ -121,17 +121,21 @@ def agent_call(path: str, body: dict | None = None, host_override: str | None = 
     return data
 
 
+MONITOR_MIN_AGENT = 5   # first agent whose restart gate reads a stream's ``monitor``
+
+
 def stream_put(spec: dict, max_streams: int, host_override: str | None = None) -> dict:
     """Create or update a stream on the Mac. The spec holds no secret."""
     agent_call("/settings", {"max_streams": int(max_streams)}, host_override)
     sid = registry.require_id(spec.get("id"))
-    out = agent_call(f"/streams/{sid}", spec, host_override, method="PUT")
-    # an agent older than v5 drops the unknown ``monitor`` key: its watchdog would keep
-    # restarting a stream the owner opted out, so say so instead of pretending it took
-    if spec.get("monitor") is False and ((out.get("stream") or {}).get("monitor")) is not False:
-        raise AgentOutOfDate("agent out of date: it cannot honor monitor=false for this stream; "
-                             "Install / Update OBS in Settings")
-    return out
+    if spec.get("monitor") is False:
+        # an agent older than v5 drops the unknown ``monitor`` key and would keep restarting a
+        # stream the owner opted out: ask BEFORE the PUT, which would create the stream there
+        ver = agent_call("/state", None, host_override).get("agent_version")
+        if not isinstance(ver, int) or ver < MONITOR_MIN_AGENT:
+            raise AgentOutOfDate("agent out of date: it cannot honor monitor=false for this stream; "
+                                 "Install / Update OBS in Settings")
+    return agent_call(f"/streams/{sid}", spec, host_override, method="PUT")
 
 
 class AgentOutOfDate(AgentError):

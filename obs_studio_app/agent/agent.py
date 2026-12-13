@@ -66,6 +66,9 @@ def settings():
     return cfg
 
 
+MONITOR_OFF = "monitor is off for this stream"
+
+
 def auto_restart_gate(s, now):
     """May ONE more automatic restart of ``s`` happen now? One answer for the
     watchdog's RESTART_OBS, the supervisor's relaunch of a dead OBS and the
@@ -73,7 +76,7 @@ def auto_restart_gate(s, now):
     persisted rolling-hour ledger. The reason is kept on the stream so the
     snapshot (and so the monitor) can say why nothing was restarted."""
     if s.cfg.get("monitor", True) is False:
-        why = "monitor is off for this stream"
+        why = MONITOR_OFF
         if s.block_reason != why:
             log("stream %s: automatic restart refused: %s" % (s.id, why))
         s.block_reason = why
@@ -164,8 +167,13 @@ def add_stream(body):
             rest = lambda c: {k: v for k, v in c.items() if k != "monitor"}  # noqa: E731
             if rest(cfg) == rest(old.cfg):
                 if cfg["monitor"] != old.cfg.get("monitor", True):
+                    save_stream({**old.cfg, "monitor": cfg["monitor"]})   # persist first: a failed save changes nothing live
                     old.cfg["monitor"] = cfg["monitor"]
-                    save_stream(old.cfg)
+                    if not cfg["monitor"]:
+                        if not old.alive():       # cancel a relaunch already authorised (restart backoff)
+                            old.hold, old.block_reason = True, MONITOR_OFF
+                    elif old.block_reason == MONITOR_OFF and not old.recovering:
+                        old.hold, old.block_reason = False, ""   # only the hold the opt-out caused
                     log("stream %s: monitor %s" % (old.id, "on" if cfg["monitor"] else "off"))
                 return old  # re-asserting the registry's spec is a no-op, also while it runs
         if old is not None:

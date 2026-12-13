@@ -423,15 +423,34 @@ def test_the_registry_defaults_monitor_on_and_takes_it_live(tmp_path):
 
 
 def test_obs_stream_update_pushes_monitor_to_the_mac_and_rolls_back_a_refusal(runner, monkeypatch):
-    pushed = []
-    monkeypatch.setattr(host, "agent_call", lambda path, body=None, o=None, method=None: pushed.append(body) or {"stream": {"monitor": body.get("monitor", True)}})
+    calls = []
+
+    def fake(path, body=None, o=None, method=None):
+        calls.append((method, path, body))
+        return {"agent_version": 5} if path == "/state" else {"stream": {}}
+    monkeypatch.setattr(host, "agent_call", fake)
     tools.set_config_resolver(lambda: {"remote_host_id": "h1"})
     out = json.loads(tools.HANDLERS["obs_stream_update"]({"stream": "office", "monitor": False}))
-    assert out["stream"]["monitor"] is False and pushed[-1]["monitor"] is False
-    monkeypatch.setattr(host, "agent_call", lambda *a, **k: {"stream": {}})     # a v4 agent drops the key
+    assert out["stream"]["monitor"] is False
+    assert [c for c in calls if c[0] == "PUT"][-1][2]["monitor"] is False
+
+
+def test_an_agent_older_than_v5_gets_no_stream_mutation_for_monitor_false(runner, monkeypatch):
+    calls = []
+
+    def v4(path, body=None, o=None, method=None):
+        calls.append((method, path))
+        return {"agent_version": 4}
+    monkeypatch.setattr(host, "agent_call", v4)
+    tools.set_config_resolver(lambda: {"remote_host_id": "h1"})
     with pytest.raises(host.AgentOutOfDate, match="monitor=false"):
-        tools.HANDLERS["obs_stream_update"]({"stream": "radio", "monitor": False})
-    assert registry.Registry().get("radio")["monitor"] is True                   # rolled back
+        tools.HANDLERS["obs_stream_update"]({"stream": "radio", "monitor": False, "page_url": "https://h.test/r2"})
+    assert not [c for c in calls if c[0] == "PUT"]                                # nothing created or changed on the Mac
+    assert registry.Registry().get("radio")["monitor"] is True and registry.Registry().get("radio")["page_url"] == "https://h.test/r"
+    monkeypatch.setattr(tools, "_config_resolver", lambda: {"remote_host_id": "h1", "max_streams": 3})
+    with pytest.raises(host.AgentOutOfDate):
+        tools.HANDLERS["obs_stream_add"]({"id": "third", "page_url": "https://h.test/t", "monitor": False})
+    assert not [c for c in calls if c[0] == "PUT"] and "third" not in registry.Registry().list()
 
 
 def test_status_shows_the_monitor_flag_per_stream():
