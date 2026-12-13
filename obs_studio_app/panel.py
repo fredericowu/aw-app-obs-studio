@@ -80,17 +80,19 @@ button.armed{background:var(--bad);color:#fff;border-color:var(--bad)}button:dis
 
 <h2>Health monitor</h2>
 <div class="card">
-  <div class="row"><label>Check every (s) <input type="number" value="120" disabled style="width:90px"></label>
-  <label><input type="checkbox" checked disabled> auto-restart</label>
-  <label>Restarts per hour <input type="number" value="3" disabled style="width:70px"></label></div>
-  <div class="msg mut">Available when the health monitor ships. Until then nothing restarts a stream for you.</div>
+  <div class="row"><label>Check every (s) <input type="number" id="m-int" min="30" max="3600" style="width:90px"></label>
+  <label><input type="checkbox" id="m-auto"> auto-restart</label>
+  <label>Restarts per hour <input type="number" id="m-cap" min="0" max="20" style="width:70px"></label>
+  <button id="m-save">Save monitor settings</button></div>
+  <div class="msg" id="m-msg"></div>
+  <div class="msg mut">Each check verifies every stream the Mac has been told to run, restarts only that stream when it is confirmed unhealthy (once, then once more after one interval), and then stops and reports. A stream you stopped is never restarted. Off: failures are reported, nothing is restarted.</div>
 </div>
 
 <script>
 const API = '/api/apps/obs-studio';
 const SECRETS = '/api/apps/secrets';
 const LOCAL = ['127.0.0.1', 'localhost', '::1'];
-let state = null, secretsList = null, hostsLoaded = false, pollTimer = null;
+let state = null, monitor = null, secretsList = null, hostsLoaded = false, pollTimer = null;
 const verifyCache = {}, notes = {}, shots = {};
 
 function el(tag, cls, text) { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; }
@@ -133,7 +135,21 @@ async function loadHosts() {
   hostsLoaded = true;
 }
 
+async function loadMonitor() {
+  const r = await call('GET', API + '/monitor');
+  monitor = r.ok ? r.data.result : null;
+  if (!monitor) return;
+  const m = $('m-msg');
+  if (!m.dataset.hold) {
+    if (!document.activeElement || !['m-int', 'm-cap', 'm-auto'].includes(document.activeElement.id)) {
+      $('m-int').value = monitor.interval_s; $('m-cap').value = monitor.restart_cap_per_hour; $('m-auto').checked = !!monitor.auto_restart;
+    }
+    msg(m, monitor.checked_at ? 'Last check ' + new Date(monitor.checked_at * 1000).toLocaleTimeString() + '.' : 'No check has run yet.', '');
+  }
+}
+
 async function refresh() {
+  await loadMonitor();
   const r = await call('GET', API + '/panel/state');
   if (!r.ok) { banner('Could not read the OBS state: ' + errText(r.data, r.status, 'state')); return; }
   banner('');
@@ -235,6 +251,11 @@ function streamCard(sid, s) {
   } else layers.appendChild(el('div', 'mut', 'Not verified yet: press Verify.'));
   c.appendChild(layers);
 
+  const mon = monitor && monitor.streams && monitor.streams[sid];
+  if (mon && mon.episode) {
+    const ep = mon.episode;
+    c.appendChild(el('div', 'msg ' + (ep.failed ? 'bad' : ''), 'Monitor: ' + (ep.failed ? 'gave up after ' + ep.attempts + ' restart(s). ' : 'restarted ' + ep.attempts + ' time(s) so far. ') + (ep.reason || '')));
+  } else if (mon && mon.intent === false) c.appendChild(el('div', 'msg mut', 'Monitor: not watching (stopped on purpose).'));
   const grid = el('div', 'grid');
   const [w1, url] = field(sid, 'page_url', 'Page URL', spec.page_url);
   const [w2, yt] = field(sid, 'youtube_broadcast_id', 'YouTube broadcast id', spec.youtube_broadcast_id);
@@ -339,6 +360,14 @@ $('host-save').onclick = async () => {
   const r = await call('POST', '/api/apps/obs-studio/config', {config: {remote_host_id: v}});
   hm.dataset.hold = '1'; msg(hm, r.ok ? 'Host saved: ' + v : 'FAILED to save the host: ' + errText(r.data, r.status, 'save host'), r.ok ? 'ok' : 'bad');
   setTimeout(() => { delete hm.dataset.hold; }, 6000); refresh();
+};
+$('m-save').onclick = async () => {
+  const m = $('m-msg');
+  const cfg = {monitor_interval_s: parseInt($('m-int').value, 10), auto_restart: $('m-auto').checked, restart_cap_per_hour: parseInt($('m-cap').value, 10)};
+  if (!(cfg.monitor_interval_s >= 30) || !(cfg.restart_cap_per_hour >= 0)) { msg(m, 'Interval must be at least 30 s and the cap 0 or more.', 'bad'); return; }
+  const r = await call('POST', '/api/apps/obs-studio/config', {config: cfg});
+  m.dataset.hold = '1'; msg(m, r.ok ? 'Saved. The Mac agent is told at the next check.' : 'FAILED to save: ' + errText(r.data, r.status, 'save monitor settings'), r.ok ? 'ok' : 'bad');
+  setTimeout(() => { delete m.dataset.hold; }, 8000); refresh();
 };
 $('refresh-btn').onclick = () => { hostsLoaded = false; loadSecrets().then(refresh); };
 $('install-btn').onclick = async (ev) => {

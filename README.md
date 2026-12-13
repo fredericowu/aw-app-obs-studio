@@ -46,7 +46,7 @@ host selector, Install / Update OBS, stream table (add, edit while stopped, remo
 per-row Start / Stop / Restart / Verify / Screenshot, and a Needs action box.
 Every control calls the same tool agents use. The stream key is typed into the
 panel but goes straight to the Secrets app; no OBS route accepts a key value.
-The monitor controls are shown disabled until the health monitor ships.
+The monitor controls (interval, auto-restart, cap) are live.
 
 ## Tools
 
@@ -69,6 +69,15 @@ CLI: `aw-workspace-cli obs-studio status [<stream>]`, `install`, `streams list|a
 `start <stream> [--takeover] [--rtmp-server URL]`, `stop <stream>`, `verify <stream>`.
 Per-stream states: `stopped`, `starting`, `running`, `sending`, `covered`, `retrying`,
 `silent`, `setup_error`. Only `sending` plus a passing `obs_verify` means it is up.
+
+## Health monitor
+
+`obs_studio_app/monitor.py`: a pure `decide()` (fake-clock tests) and a runner registered
+through `ctx.watchdog` in `plugin.activate` (interval from config). State lives in
+`.aw-workspace/data/obs-studio/monitor.json`. The Mac agent (v4) owns restarts: a
+persisted restart ledger, `POST /streams/<id>/recover`, and the `auto_restart` /
+`restart_cap_per_hour` policy it applies to its own watchdog and supervisor too.
+`obs_monitor_status` is the read-only view. See the skill for the full rules.
 
 ## Watchdog
 

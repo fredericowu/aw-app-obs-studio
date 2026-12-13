@@ -114,7 +114,13 @@ def test_unfinished_snapshot_is_unreachable(monkeypatch):
 
 
 def test_settings_defaults():
-    assert settings.resolve(None) == {"remote_host_id": "", "max_streams": 2}
+    assert settings.resolve(None) == {"remote_host_id": "", "max_streams": 2, "monitor_interval_s": 120,
+                                      "auto_restart": True, "restart_cap_per_hour": 3}
+    # falsy values are real settings: they must not silently fall back to the default
+    assert settings.resolve({"auto_restart": False})["auto_restart"] is False
+    assert settings.resolve({"auto_restart": "false"})["auto_restart"] is False
+    assert settings.resolve({"restart_cap_per_hour": 0})["restart_cap_per_hour"] == 0
+    assert settings.resolve({"monitor_interval_s": 5})["monitor_interval_s"] == 30
     assert settings.resolve({"remote_host_id": "z"})["remote_host_id"] == "z"
     assert settings.resolve({"max_streams": 99})["max_streams"] == 8
     assert settings.resolve({"max_streams": "junk"})["max_streams"] == 2
@@ -129,7 +135,7 @@ async def test_mcp_roundtrip(monkeypatch):
     lst = await http_handler.handle_request({"id": 2, "method": "tools/list"})
     assert [t["name"] for t in lst["result"]["tools"]] == [
         "obs_status", "obs_install", "obs_stream_list", "obs_stream_add", "obs_stream_update", "obs_stream_reconcile", "obs_stream_remove",
-        "obs_stream_sync_secrets", "obs_start", "obs_restart", "obs_stop", "obs_verify", "obs_ensure_scope", "obs_bench", "obs_screenshot"]
+        "obs_stream_sync_secrets", "obs_start", "obs_restart", "obs_stop", "obs_verify", "obs_monitor_status", "obs_ensure_scope", "obs_bench", "obs_screenshot"]
     call = await http_handler.handle_request(
         {"id": 3, "method": "tools/call", "params": {"name": "obs_status", "arguments": {}}})
     assert json.loads(call["result"]["content"][0]["text"])["state"] == "host_offline"

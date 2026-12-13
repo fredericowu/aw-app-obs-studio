@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 
 import obs_ws
 import relay
+import ledger
 import watchdog
 
 STREAM_ID_RE = re.compile(r"^[a-z][a-z0-9-]{1,23}$")
@@ -135,6 +136,8 @@ class Stream:
         self.takeover = False
         self.server = ""
         self.refusal = ""           # why the last start was refused: the stream's setup_error
+        self.hold = False           # supervisor must not relaunch (cap reached, or a recover in flight)
+        self.block_reason = ""      # why the last automatic restart was refused
         self.live = None            # last watchdog observation of the output
         self.watch_busy = threading.Lock()
         self.baseline = None        # GetStats at output start, for skipped-frame deltas
@@ -482,6 +485,13 @@ class Stream:
         if ws is not None:
             ws.request("PressInputPropertiesButton", {"inputName": SOURCE, "propertyName": "refreshnocache"})
 
+    def restart_stamps(self):
+        return ledger.load(self.p("restarts.json"))
+
+    def note_auto_restart(self, now):
+        """Record one AUTOMATIC restart of this stream's OBS in the persisted ledger."""
+        ledger.save(self.p("restarts.json"), ledger.add(self.restart_stamps(), now))
+
     def persist_desired(self):
         if self.streaming:
             _atomic_json(self.p("desired.json"), {"streaming": True, "takeover": self.takeover,
@@ -499,7 +509,7 @@ class Stream:
                 d = json.load(f)
         except (OSError, ValueError):
             return False
-        if d.get("streaming") and self.alive() and self.has_key():
+        if d.get("streaming") and self.has_key() and (self.alive() or self.cfg.get("autostart")):
             self.streaming, self.takeover, self.server = True, bool(d.get("takeover")), d.get("server") or ""
             self.desired = "streaming"
             return True
@@ -549,4 +559,7 @@ class Stream:
                     "last_action_age_s": int(now - self.wd.last_action_at) if self.wd.last_action else None,
                     "next_restart_in_s": max(0, int(self.wd.next_restart_at - now))},
                 "audio": {"mode": self.cfg.get("audio", "off"), "silent": self.wd.silent},
+                "intended": bool(self.streaming),
+                "restarts_last_hour": ledger.count(self.restart_stamps(), now),
+                "auto_restart_blocked": self.block_reason,
                 "error": self.last_error}

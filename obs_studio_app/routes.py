@@ -59,6 +59,10 @@ def build_routes(ctx=None) -> FastAPI:
         return await run_in_threadpool(
             _tool, "obs_stream_sync_secrets", {"stream": stream, "remote_host_id": remote_host_id})
 
+    @app.get("/monitor")
+    async def get_monitor(stream: str = ""):
+        return await run_in_threadpool(_tool, "obs_monitor_status", {"stream": stream})
+
     @app.post("/ensure-scope")
     async def post_ensure_scope(scope: str = "", dry_run: bool = False):
         return await run_in_threadpool(_tool, "obs_ensure_scope", {"scope": scope, "dry_run": dry_run})

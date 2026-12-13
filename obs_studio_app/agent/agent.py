@@ -21,10 +21,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import obs_ws  # noqa: E402
+import ledger
 import streams as streams_mod  # noqa: E402
 import watchdog  # noqa: E402
 
-AGENT_VERSION = 3
+AGENT_VERSION = 4
 ROOT = os.path.expanduser("~/.aw-obs-studio")
 OBS_APP = os.path.join(ROOT, "OBS.app")
 OBS_BIN = os.path.join(OBS_APP, "Contents", "MacOS", "OBS")
@@ -55,13 +56,29 @@ atomic_json = streams_mod._atomic_json
 
 
 def settings():
-    cfg = {"max_streams": DEFAULT_MAX_STREAMS}
+    cfg = {"max_streams": DEFAULT_MAX_STREAMS, "auto_restart": ledger.DEFAULT_AUTO_RESTART,
+           "restart_cap_per_hour": ledger.DEFAULT_CAP}
     try:
         with open(p("agent.json")) as f:
             cfg.update(json.load(f))
     except (OSError, ValueError):
         pass
     return cfg
+
+
+def auto_restart_gate(s, now):
+    """May ONE more automatic restart of ``s`` happen now? One answer for the
+    watchdog's RESTART_OBS, the supervisor's relaunch of a dead OBS and the
+    monitor's /recover: ``auto_restart`` on, and fewer than the cap in the
+    persisted rolling-hour ledger. The reason is kept on the stream so the
+    snapshot (and so the monitor) can say why nothing was restarted."""
+    cfg = settings()
+    ok, why = ledger.allowed(s.restart_stamps(), now, bool(cfg.get("auto_restart", True)),
+                             int(cfg.get("restart_cap_per_hour", ledger.DEFAULT_CAP)))
+    if not ok and s.block_reason != why:
+        log("stream %s: automatic restart refused: %s" % (s.id, why))
+    s.block_reason = "" if ok else why
+    return ok, why
 
 
 def control_token():
@@ -251,6 +268,7 @@ def start_stream(s, body):
             s.refusal = "max_streams (%d) reached" % settings()["max_streams"]
             raise ValueError(s.refusal)
         s.refusal, s.last_error = "", ""
+        s.hold, s.block_reason = False, ""
         s.reapply = True      # an explicit start re-applies the session to a running output
         s.streaming, s.takeover, s.server = True, takeover, server
         s.desired = "streaming"
@@ -262,6 +280,7 @@ def start_stream(s, body):
 def stop_stream(s):
     with LOCK:
         s.streaming, s.takeover, s.refusal = False, False, ""
+        s.hold, s.block_reason = False, ""
         s.desired = "stopped"
         s.persist_desired()
     try:
@@ -270,6 +289,44 @@ def stop_stream(s):
     finally:      # a hung websocket must never leave OBS (and the broadcast) running
         s.stop_obs()
         s.live = None
+
+
+def recover_stream(s):
+    """Restart ONE stream's OBS because the monitor judged it unhealthy. Acts only on
+    a stream that is intended to run (an explicit Start wrote desired.json), counts
+    against the same ledger and cap as the watchdog, and changes none of
+    streaming/takeover/session/desired.json: a Stop during the recover wins, because
+    it clears ``streaming`` and the bring-up below then shuts OBS down again.
+    Raises ValueError (HTTP 400) with the refusal."""
+    with LOCK:
+        if not s.streaming:
+            raise ValueError("stream %s is not intended to run: not recovering it" % s.id)
+        if s.hold and s.bring_lock.locked():
+            raise ValueError("stream %s is already being recovered" % s.id)
+        ok, why = auto_restart_gate(s, time.time())
+        if not ok:
+            raise ValueError("not restarting stream %s: %s" % (s.id, why))
+        s.hold = True              # the supervisor must not race the relaunch
+        s.note_auto_restart(time.time())
+    threading.Thread(target=_recover_run, args=(s,), daemon=True).start()
+
+
+def _recover_run(s):
+    try:
+        s.stop_obs()
+        s.live = None
+        s.wd.note_restart(time.time())
+        s.wd.next_restart_at = 0.0
+        s.reapply = True
+        bring_up(s)
+        if not s.streaming:        # stopped while we were bringing it up: the Stop wins
+            s.stop_obs()
+        elif s.alive() and s.ws is not None:
+            s.start_output()
+    except Exception as e:  # noqa: BLE001
+        s.set_error("recover failed: %s" % e)
+    finally:
+        s.hold = False
 
 
 def bring_up_and_stream(s):
@@ -346,6 +403,7 @@ def verify(s, sample_s=3.0):
                    "upstream_ok": page["upstream_ok"], "upstream_ok_total": page["upstream_ok_total"],
                    "upstream_bad": page["upstream_bad"],
                    "last_error": page["last_error"], "conn_state": conn,
+                   "last_ok_age_s": page.get("last_ok_age_s"),
                    "covered": s.page_covered(),
                    "blocked_paths": [x for x in (page.get("denied_paths") or []) if not _is_audio_path(x)]}
     if not upstream_ok:
@@ -416,6 +474,10 @@ def act(s, actions, now):
             elif a == watchdog.REFRESH_SOURCE:
                 s.refresh_source()
             elif a == watchdog.RESTART_OBS:
+                ok, _why = auto_restart_gate(s, now)
+                if not ok:
+                    continue      # off or over the cap: leave OBS alone; the monitor reports it
+                s.note_auto_restart(now)
                 s.stop_obs()          # by pid; the supervisor relaunches after the backoff
                 s.wd.note_restart(now)
                 s.live = None
@@ -692,24 +754,34 @@ def current_state():
             "error": "; ".join(errors)[:300] or inst.get("error") or ""}
 
 
+def supervise_once(now):
+    """One supervisor pass over every stream (the loop below calls it every 2 s)."""
+    for s in list(STREAMS.values()):
+        want = s.desired in ("running", "bench", "streaming")
+        with s.lock:
+            if want and not s.alive() and s.bound and not s.bring_lock.locked() \
+                    and os.access(OBS_BIN, os.X_OK):
+                if s.pid:     # it died on its own: count it, back off
+                    log("stream %s: OBS died" % s.id)
+                    s.proc, s.pid, s.live = None, 0, None
+                    s.wd.note_restart(now)
+                    ok, _why = auto_restart_gate(s, now)
+                    if ok:
+                        s.note_auto_restart(now)
+                    else:
+                        s.hold = True     # not relaunched until an explicit Start/recover
+                if s.wd.may_restart(now) and not s.hold:
+                    threading.Thread(target=bring_up_and_stream, args=(s,), daemon=True).start()
+        if want and s.alive() and s.bound and not s.bring_lock.locked():
+            threading.Thread(target=watch_stream, args=(s,), daemon=True).start()
+
+
 def supervisor():
     last_state = 0.0
     while True:
         try:
             now = time.time()
-            for s in list(STREAMS.values()):
-                want = s.desired in ("running", "bench", "streaming")
-                with s.lock:
-                    if want and not s.alive() and s.bound and not s.bring_lock.locked() \
-                            and os.access(OBS_BIN, os.X_OK):
-                        if s.pid:     # it died on its own: count it, back off
-                            log("stream %s: OBS died" % s.id)
-                            s.proc, s.pid, s.live = None, 0, None
-                            s.wd.note_restart(now)
-                        if s.wd.may_restart(now):
-                            threading.Thread(target=bring_up_and_stream, args=(s,), daemon=True).start()
-                if want and s.alive() and s.bound and not s.bring_lock.locked():
-                    threading.Thread(target=watch_stream, args=(s,), daemon=True).start()
+            supervise_once(now)
             if now - last_state >= STATE_EVERY_S:
                 atomic_json(p("state.json"), current_state())
                 last_state = now
@@ -774,6 +846,9 @@ class Control(BaseHTTPRequestHandler):
             return self._reply(200, {"ok": True})
         if method == "GET" and sub == "/verify":
             return self._reply(200, verify(s))
+        if method == "POST" and sub == "/recover":
+            recover_stream(s)
+            return self._reply(202, {"ok": True, "state": s.state()})
         if method == "POST" and sub == "/key/check":
             return self._reply(200, key_check(s, str(body.get("nonce") or "")))
         if method == "POST" and sub == "/obs/start":
@@ -810,12 +885,26 @@ class Control(BaseHTTPRequestHandler):
                                                  for sid, s in sorted(STREAMS.items())}})
         if method == "POST" and path == "/settings":
             cfg = settings()
-            ms = body.get("max_streams")
-            if not isinstance(ms, int) or isinstance(ms, bool) or not 1 <= ms <= streams_mod.MAX_SLOTS:
-                raise ValueError("max_streams must be 1-%d" % streams_mod.MAX_SLOTS)
-            cfg["max_streams"] = ms
+            if "max_streams" in body:
+                ms = body.get("max_streams")
+                if not isinstance(ms, int) or isinstance(ms, bool) or not 1 <= ms <= streams_mod.MAX_SLOTS:
+                    raise ValueError("max_streams must be 1-%d" % streams_mod.MAX_SLOTS)
+                cfg["max_streams"] = ms
+            if "auto_restart" in body:
+                if not isinstance(body["auto_restart"], bool):
+                    raise ValueError("auto_restart must be true or false")
+                cfg["auto_restart"] = body["auto_restart"]
+            if "restart_cap_per_hour" in body:
+                cap = body["restart_cap_per_hour"]
+                if not isinstance(cap, int) or isinstance(cap, bool) or not 0 <= cap <= 20:
+                    raise ValueError("restart_cap_per_hour must be 0-20")
+                cfg["restart_cap_per_hour"] = cap
+            if not any(k in body for k in ("max_streams", "auto_restart", "restart_cap_per_hour")):
+                raise ValueError("nothing to change")
             atomic_json(p("agent.json"), cfg)
-            return self._reply(200, {"ok": True, "max_streams": ms})
+            return self._reply(200, {"ok": True, "max_streams": cfg["max_streams"],
+                                     "auto_restart": cfg["auto_restart"],
+                                     "restart_cap_per_hour": cfg["restart_cap_per_hour"]})
         if method == "GET" and path == "/bench":
             return self._reply(200, HOST["bench"] or {"state": "none"})
         if method == "POST" and path == "/bench/start":
