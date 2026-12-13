@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import re
 import shlex
 import tempfile
 import time
@@ -29,6 +30,17 @@ AGENT_SRC = pathlib.Path(__file__).parent / "agent"
 AGENT_FILES = ("agent.py", "streams.py", "relay.py", "obs_ws.py", "watchdog.py")
 CONTROL = "http://127.0.0.1:47810"
 CALL_TIMEOUT_S = 25
+
+
+def shipped_agent_version() -> int | None:
+    """AGENT_VERSION of the agent files this app would upload (read, not imported:
+    agent.py is a script with side effects)."""
+    try:
+        text = (AGENT_SRC / "agent.py").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    match = re.search(r"^AGENT_VERSION\s*=\s*(\d+)", text, re.M)
+    return int(match.group(1)) if match else None
 
 
 class AgentError(RuntimeError):

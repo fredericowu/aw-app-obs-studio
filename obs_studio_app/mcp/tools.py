@@ -7,10 +7,12 @@ import hashlib
 import hmac
 import json
 import secrets as _secrets
+import threading
+import threading
 from typing import Callable
 from urllib.parse import urlsplit
 
-from .. import host, registry, remote_host, secrets_client, settings, status, youtube
+from .. import host, registry, remote_host, scope, secrets_client, settings, status, youtube
 
 DEFAULT_RTMP_SERVER = "rtmps://a.rtmps.youtube.com:443/live2"
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
@@ -73,11 +75,12 @@ def _obs_stream_list(args: dict) -> str:
     return json.dumps(status.with_streams(out, _reg().list()).get("streams", {}), indent=2)
 
 
-def _sync_page_key(sid: str, entry: dict, override) -> dict:
+def _sync_page_key(sid: str, entry: dict, override, value: str | None = None) -> dict:
     name = entry.get("page_key_secret")
     if not name:
         return {"page_key": "not configured (no page_key_secret on this stream)"}
-    value = secrets_client.fetch_secret(name, f"obs-studio: deliver the page key for stream {sid}")
+    if value is None:
+        value = secrets_client.fetch_secret(name, f"obs-studio: deliver the page key for stream {sid}")
     host.sync_page_key(sid, value, override)
     return {"page_key": "synced"}
 
@@ -136,10 +139,10 @@ def _scrub(text, key: str) -> str:
     return str(text).replace(key, "[redacted]") if key else str(text)
 
 
-def _obs_start(args: dict) -> str:
-    """Deliver the stream's key and start streaming. Refusals come first, before
-    any vault read: a real ingest needs ``takeover=true`` (the app never stops
-    another streamer for you) and the key must not be shared by two streams."""
+def _start_plan(args: dict) -> dict:
+    """Every refusal of ``obs_start``, before any vault read or any change on the
+    Mac: a real ingest needs ``takeover=true`` (the app never stops another
+    streamer for you) and the key must not be shared by two streams."""
     sid = _known_stream(args)
     entry = _reg().get(sid)
     secret_name = entry.get("stream_key_secret")
@@ -160,11 +163,21 @@ def _obs_start(args: dict) -> str:
         if other_id != sid and other.get("stream_key_secret") == secret_name:
             raise registry.RegistryError(
                 f"stream '{other_id}' uses the same key secret '{secret_name}': one key, one encoder")
-    override = _override(args)
-    key = secrets_client.fetch_secret(secret_name, f"obs-studio: deliver the stream key for stream {sid}")
+    return {"sid": sid, "entry": entry, "secret_name": secret_name, "server": server,
+            "takeover": takeover, "local": local}
+
+
+def _deliver_and_start(plan: dict, override, stop_first: bool = False) -> str:
+    """Deliver the keys and start. With ``stop_first`` (restart) the stop comes only
+    AFTER every vault read has succeeded, so a refused or missing key never takes a
+    running stream down."""
+    sid, entry, server, takeover = plan["sid"], plan["entry"], plan["server"], plan["takeover"]
+    key = secrets_client.fetch_secret(plan["secret_name"], f"obs-studio: deliver the stream key for stream {sid}")
     try:
         if entry.get("page_key_secret"):
             _sync_page_key(sid, entry, override)
+        if stop_first:
+            host.stream_stop(sid, override)
         host.sync_stream_key(sid, key, server, override)
         out = host.stream_start(sid, takeover, server, override)
     except Exception as exc:
@@ -172,8 +185,59 @@ def _obs_start(args: dict) -> str:
     finally:
         key = ""
     return json.dumps({"stream": sid, "state": out.get("state", "starting"), "takeover": takeover,
-                       "target": "local test sink" if local else "real ingest",
+                       "target": "local test sink" if plan["local"] else "real ingest",
                        "note": "returns at once; poll obs_status or call obs_verify"}, indent=2)
+
+
+def _obs_start(args: dict) -> str:
+    """Deliver the stream's key and start streaming (refusals first, see ``_start_plan``)."""
+    plan = _start_plan(args)
+    return _deliver_and_start(plan, _override(args))
+
+
+def _obs_restart(args: dict) -> str:
+    """Stop then start one stream. Same refusals as ``obs_start``, all checked
+    BEFORE the stop, so a refused restart leaves a running stream running."""
+    plan = _start_plan(args)
+    started = json.loads(_deliver_and_start(plan, _override(args), stop_first=True))
+    return json.dumps({**started, "restarted": True}, indent=2)
+
+
+_UPDATE_LOCKS: dict[str, threading.Lock] = {}
+_UPDATE_LOCKS_GUARD = threading.Lock()
+
+
+def _update_lock(sid: str) -> threading.Lock:
+    with _UPDATE_LOCKS_GUARD:
+        return _UPDATE_LOCKS.setdefault(sid, threading.Lock())
+
+
+_update_locks: dict = {}
+_update_locks_guard = threading.Lock()
+
+
+def _update_lock(sid: str) -> threading.Lock:
+    with _update_locks_guard:
+        return _update_locks.setdefault(sid, threading.Lock())
+
+
+def _obs_stream_update(args: dict) -> str:
+    """Edit a registered stream. The registry changes first and is rolled back
+    when the Mac refuses (it refuses while the stream runs). ``id`` and ``slot``
+    never change. Takes secret NAMES only: a key value is refused outright."""
+    sid = _stream_arg(args)
+    changes = {k: v for k, v in args.items() if k in registry.EDITABLE}
+    for k in ("key", "value", "stream_key", "page_key"):
+        if k in args:
+            raise registry.RegistryError(f"'{k}' is not accepted: pass a vault secret NAME, never a value")
+    with _update_lock(sid):  # registry write, Mac push and rollback are one step per stream
+        old, new = _reg().update(sid, changes)
+        try:
+            host.stream_put(new, _max_streams(), _override(args))
+        except Exception:
+            _reg().restore(sid, old)  # nothing half-edited on a refused push
+            raise
+    return json.dumps({"stream": new}, indent=2)
 
 
 def _obs_stop(args: dict) -> str:
@@ -212,6 +276,13 @@ def _obs_verify(args: dict) -> str:
     out["youtube"] = youtube.watch_state(entry.get("youtube_broadcast_id"))
     out["ok"] = bool(out.get("ok") and out.get("key_matches_vault") is True)
     return json.dumps(out, indent=2)
+
+
+def _obs_ensure_scope(args: dict) -> str:
+    """Add the Office page's sound=1 paths to the page key's scope (GET-only rules,
+    never edited or removed). Same logic as ``aw-workspace-cli obs-studio ensure-scope``."""
+    name = str(args.get("scope") or "office-live-read")
+    return json.dumps(scope.ensure_scope(name, args.get("dry_run") is True), indent=2)
 
 
 def _obs_bench(args: dict) -> str:
@@ -269,6 +340,19 @@ TOOLS = [
             "autostart": {"type": "boolean"}, **_VIDEO, **_HOST_PROP}},
     },
     {
+        "name": "obs_stream_update",
+        "description": "Edit a registered stream (page_url, audio, autostart, rtmp_server, secret NAMES, "
+                       "youtube_broadcast_id, video settings). id and slot never change. Refused while the "
+                       "stream runs (stop it first); the registry is rolled back if the Mac refuses. Secret "
+                       "NAMES only, never a key value. Empty string clears an optional field.",
+        "inputSchema": {"type": "object", "required": ["stream"], "properties": {
+            "stream": _STREAM,
+            "page_url": {"type": "string"}, "audio": {"type": "string", "enum": ["off", "page"]},
+            "autostart": {"type": "boolean"}, "rtmp_server": {"type": "string"},
+            "page_key_secret": {"type": "string"}, "stream_key_secret": {"type": "string"},
+            "youtube_broadcast_id": {"type": "string"}, **_VIDEO, **_HOST_PROP}},
+    },
+    {
         "name": "obs_stream_reconcile",
         "description": "Re-create a registered stream on the Mac from the stored spec and slot (use when "
                        "obs_status reports it missing_on_host), then re-sync its page key.",
@@ -299,6 +383,16 @@ TOOLS = [
             **_HOST_PROP}},
     },
     {
+        "name": "obs_restart",
+        "description": "Restart `stream` only: stop it, then start it again, with the same refusals as obs_start "
+                       "(checked before anything is stopped; a real ingest needs takeover=true). Other streams "
+                       "are untouched.",
+        "inputSchema": {"type": "object", "required": ["stream"], "properties": {
+            "stream": _STREAM,
+            "takeover": {"type": "boolean", "description": "Required (true) for any non-loopback ingest."},
+            "rtmp_server": {"type": "string"}, **_HOST_PROP}},
+    },
+    {
         "name": "obs_stop",
         "description": "Stop `stream`: its output and its OBS. Other streams are untouched.",
         "inputSchema": {"type": "object", "required": ["stream"],
@@ -310,6 +404,15 @@ TOOLS = [
                        "page) plus key_matches_vault. Takes about 5 s. Never says ok by default.",
         "inputSchema": {"type": "object", "required": ["stream"],
                         "properties": {"stream": _STREAM, **_HOST_PROP}},
+    },
+    {
+        "name": "obs_ensure_scope",
+        "description": "Idempotently add the paths the Office page needs with sound=1 to the page key's scope "
+                       "(default 'office-live-read'). Adds separate GET-only rules; never edits or removes one. "
+                       "dry_run=true reports what would change and writes nothing.",
+        "inputSchema": {"type": "object", "properties": {
+            "scope": {"type": "string", "description": "Scope name, default office-live-read."},
+            "dry_run": {"type": "boolean"}}},
     },
     {
         "name": "obs_bench",
@@ -332,8 +435,9 @@ TOOLS = [
     },
 ]
 HANDLERS = {"obs_status": _obs_status, "obs_install": _obs_install, "obs_stream_list": _obs_stream_list,
-            "obs_stream_add": _obs_stream_add, "obs_stream_remove": _obs_stream_remove,
+            "obs_stream_add": _obs_stream_add, "obs_stream_remove": _obs_stream_remove, "obs_stream_update": _obs_stream_update,
+            "obs_restart": _obs_restart,
             "obs_stream_reconcile": _obs_stream_reconcile,
             "obs_stream_sync_secrets": _obs_stream_sync_secrets, "obs_bench": _obs_bench,
-            "obs_start": _obs_start, "obs_stop": _obs_stop, "obs_verify": _obs_verify,
+            "obs_ensure_scope": _obs_ensure_scope, "obs_start": _obs_start, "obs_stop": _obs_stop, "obs_verify": _obs_verify,
             "obs_screenshot": _obs_screenshot}

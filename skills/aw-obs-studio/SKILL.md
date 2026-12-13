@@ -55,13 +55,37 @@ verify, bench, screenshot, ensure-scope).
 | `obs_stream_list` | Registered streams with slot, ports, state. |
 | `obs_stream_add` | `id`, `page_url`, optional `page_key_secret`, `stream_key_secret`, `rtmp_server`, `youtube_broadcast_id`, `audio` (`off`/`page`), `autostart`, `width/height/fps/bitrate_kbps`. Names only. |
 | `obs_stream_remove` | `stream`. Refuses while its OBS runs. Deletes the stream dir on the Mac. |
+| `obs_stream_update` | `stream` plus any of `page_url`, `audio`, `autostart`, `rtmp_server`, secret names, `youtube_broadcast_id`, video. `id` and `slot` never change. Refused while the stream runs (the Mac refuses; the registry rolls back). A key value is refused: names only. |
 | `obs_stream_reconcile` | `stream`. Re-create from the stored spec after `missing_on_host`; no-op on a running stream when nothing changed. |
 | `obs_stream_sync_secrets` | `stream`. Re-deliver the page key from the vault. |
 | `obs_start` | `stream`, `takeover`, optional `rtmp_server`. Returns at once; poll `obs_status` until `sending` (about 25 s). |
+| `obs_restart` | `stream`, `takeover`. Stop then start that stream only. Same refusals as `obs_start`, checked before the stop. |
+| `obs_ensure_scope` | `scope` (default `office-live-read`), `dry_run`. Adds the sound=1 GET paths to the page key's scope; never edits or removes a rule. |
 | `obs_stop` | `stream`. Output and that stream's OBS only. |
 | `obs_verify` | `stream`. Layers below, about 5 s. |
 | `obs_bench` | `stream`, `with_streams`, `seconds`, `action=result`. Local recording only. |
 | `obs_screenshot` | `stream`. Program frame into `.tmp/obs-studio/`. |
+
+## Settings panel (the gear on the OBS Studio app)
+
+Setup and diagnosis without a CLI: pick the linked host, Install / Update OBS, add
+or edit streams (page URL, audio, autostart, secret names), and per stream Start,
+Stop, Restart, Verify (layered: process, websocket, page, audio, key, YouTube) and
+Screenshot. Every button calls the same tool an agent would, addressed to that
+row's stream id. Needs action lists the applicable one-click fixes (install/update,
+reconcile, re-sync secrets) and plain text where there is no button.
+
+- **Keys:** the panel never holds a key. A key typed there goes from the browser
+  straight to the Secrets app under the secret name shown on the row; OBS routes
+  only receive the name. The row shows whether that secret exists.
+- **Real ingest:** Start and Restart ask for a second click that names the stream
+  and sends `takeover=true`. A local sink needs no confirm.
+- **Edit/remove need the stream stopped.** A failed operation shows the handler's message.
+- **Ensure scope** appears in Needs action when a Verify shows the page key's scope
+  blocks an audio path or the page got a 403. It runs `obs_ensure_scope` (same logic as
+  `aw-workspace-cli obs-studio ensure-scope`, now in `obs_studio_app/scope.py`).
+- **Not in the panel yet:** the health monitor controls (shown disabled until the
+  monitor ships).
 
 ## States
 

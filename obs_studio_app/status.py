@@ -100,6 +100,8 @@ def obs_status(config: dict | None, host_override: str | None = None, now: float
         return {**out, "state": "unreachable", "error": f"probe exit {code}: {stderr[:200]}"}
     facts, agent_state, install = _parse_probe(stdout)
     result = {**out, **facts, **classify(agent_state, now, install)}
+    if isinstance((agent_state or {}).get("agent_version"), int):
+        result["agent_version"] = agent_state["agent_version"]
     if result["state"] not in ("stale", "not_installed", "installing", "setup_error") \
             and isinstance((agent_state or {}).get("streams"), dict):
         result["agent_streams"] = agent_state["streams"]

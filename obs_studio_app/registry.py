@@ -18,6 +18,8 @@ STREAM_ID_RE = re.compile(r"^[a-z][a-z0-9-]{1,23}$")
 SECRET_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,80}$")
 MAX_SLOTS = 8
 VIDEO_KEYS = ("width", "height", "fps", "bitrate_kbps")
+EDITABLE = ("page_url", "audio", "autostart", "rtmp_server", "page_key_secret", "stream_key_secret",
+            "youtube_broadcast_id") + VIDEO_KEYS
 
 
 class RegistryError(ValueError):
@@ -38,6 +40,37 @@ def require_id(stream_id) -> str:
     if not valid_id(stream_id):
         raise RegistryError("stream must be an id matching ^[a-z][a-z0-9-]{1,23}$")
     return stream_id
+
+
+def _clean(spec: dict) -> dict:
+    """Validate one stream spec into a registry entry (no slot)."""
+    sid = require_id(spec.get("id"))
+    page_url = str(spec.get("page_url") or "")
+    parts = urlsplit(page_url)
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        raise RegistryError("page_url must be an http(s) URL")
+    entry: dict = {"id": sid, "page_url": page_url,
+                   "audio": spec.get("audio") if spec.get("audio") in ("off", "page") else "off",
+                   "autostart": bool(spec.get("autostart", False))}
+    server = spec.get("rtmp_server")
+    if server:
+        parts = urlsplit(str(server))
+        if parts.scheme not in ("rtmp", "rtmps") or not parts.hostname or parts.username or parts.query:
+            raise RegistryError("rtmp_server must be an rtmp:// or rtmps:// URL without credentials")
+        entry["rtmp_server"] = str(server)
+    for key in ("page_key_secret", "stream_key_secret", "youtube_broadcast_id"):
+        value = spec.get(key)
+        if value:
+            if key.endswith("_secret") and not SECRET_NAME_RE.match(str(value)):
+                raise RegistryError(f"{key} must be a vault secret NAME, not a value")
+            entry[key] = str(value)
+    for key in VIDEO_KEYS:
+        value = spec.get(key)
+        if value is not None:
+            if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+                raise RegistryError(f"{key} must be a positive integer")
+            entry[key] = value
+    return entry
 
 
 class Registry:
@@ -86,32 +119,8 @@ class Registry:
         return streams[stream_id]
 
     def add(self, spec: dict, max_streams: int) -> dict:
-        sid = require_id(spec.get("id"))
-        page_url = str(spec.get("page_url") or "")
-        parts = urlsplit(page_url)
-        if parts.scheme not in ("http", "https") or not parts.netloc:
-            raise RegistryError("page_url must be an http(s) URL")
-        entry: dict = {"id": sid, "page_url": page_url,
-                       "audio": spec.get("audio") if spec.get("audio") in ("off", "page") else "off",
-                       "autostart": bool(spec.get("autostart", False))}
-        server = spec.get("rtmp_server")
-        if server:
-            parts = urlsplit(str(server))
-            if parts.scheme not in ("rtmp", "rtmps") or not parts.hostname or parts.username or parts.query:
-                raise RegistryError("rtmp_server must be an rtmp:// or rtmps:// URL without credentials")
-            entry["rtmp_server"] = str(server)
-        for key in ("page_key_secret", "stream_key_secret", "youtube_broadcast_id"):
-            value = spec.get(key)
-            if value:
-                if key.endswith("_secret") and not SECRET_NAME_RE.match(str(value)):
-                    raise RegistryError(f"{key} must be a vault secret NAME, not a value")
-                entry[key] = str(value)
-        for key in VIDEO_KEYS:
-            value = spec.get(key)
-            if value is not None:
-                if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
-                    raise RegistryError(f"{key} must be a positive integer")
-                entry[key] = value
+        entry = _clean(spec)
+        sid = entry["id"]
         with self._locked():
             streams = self._load()
             if sid in streams:
@@ -132,6 +141,51 @@ class Registry:
             streams[sid] = entry
             self._save(streams)
         return entry
+
+    def update(self, stream_id: str, changes: dict) -> tuple[dict, dict]:
+        """Change a stream's editable fields. ``id`` and ``slot`` are immutable
+        (a slot is a stream's ports). Returns ``(old, new)`` so the caller can
+        ``restore`` the old entry when the Mac refuses the change. A key set to
+        ``None`` or ``""`` clears an optional field."""
+        sid = require_id(stream_id)
+        if not isinstance(changes, dict) or not changes:
+            raise RegistryError("nothing to change")
+        if "id" in changes and changes["id"] != sid:
+            raise RegistryError("a stream's id cannot change: remove it and add a new one")
+        unknown = set(changes) - set(EDITABLE) - {"id", "slot"}
+        if unknown:
+            raise RegistryError("cannot change: " + ", ".join(sorted(unknown)))
+        with self._locked():
+            streams = self._load()
+            if sid not in streams:
+                raise RegistryError(f"unknown stream '{sid}'")
+            old = streams[sid]
+            if "slot" in changes and changes["slot"] != old.get("slot"):
+                raise RegistryError("a stream's slot cannot change: it fixes the stream's ports")
+            merged = dict(old)
+            for key in EDITABLE:
+                if key in changes:
+                    if changes[key] in (None, "") and key != "page_url":
+                        merged.pop(key, None)
+                    else:
+                        merged[key] = changes[key]
+            new = _clean({**merged, "id": sid})
+            new["slot"] = old.get("slot")
+            name = new.get("stream_key_secret")
+            for other_id, other in streams.items():
+                if other_id != sid and name and other.get("stream_key_secret") == name:
+                    raise RegistryError(
+                        f"stream '{other_id}' already uses secret '{name}': one key, one encoder")
+            streams[sid] = new
+            self._save(streams)
+        return old, new
+
+    def restore(self, stream_id: str, entry: dict) -> None:
+        """Put back an entry returned by ``update`` (roll a refused change back)."""
+        with self._locked():
+            streams = self._load()
+            streams[stream_id] = entry
+            self._save(streams)
 
     def remove(self, stream_id: str) -> None:
         with self._locked():

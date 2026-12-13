@@ -39,6 +39,15 @@ slug and host token are read from the workspace process environment
 (`AW_BACKEND_URL`, `AW_WORKSPACE`, `AW_WORKSPACE_HOST_TOKEN`), so this app
 stores no second copy of a token that can run commands on the Mac.
 
+## Settings panel
+
+The gear opens a panel (`/api/apps/obs-studio/panel`, one iframe, no `ui:code`):
+host selector, Install / Update OBS, stream table (add, edit while stopped, remove),
+per-row Start / Stop / Restart / Verify / Screenshot, and a Needs action box.
+Every control calls the same tool agents use. The stream key is typed into the
+panel but goes straight to the Secrets app; no OBS route accepts a key value.
+The monitor controls are shown disabled until the health monitor ships.
+
 ## Tools
 
 | Tool | What |
@@ -46,6 +55,8 @@ stores no second copy of a token that can run commands on the Mac.
 | `obs_status` | Host state (`host_offline`, `host_not_found`, `setup_error`, `not_installed`, `installing`, `stale`, `unreachable`, `stopped`, `starting`, `running`) plus one entry per stream, including streams known to only the registry (`missing_on_host`) or only the Mac (`not_in_registry`). Never healthy by default. |
 | `obs_install` | Install or upgrade the agent and the pinned OBS build. Detached. |
 | `obs_stream_list` / `obs_stream_add` / `obs_stream_remove` | Manage the registry and the stream's directory on the Mac. Removal refuses while the stream's OBS runs. |
+| `obs_stream_update` | Edit a stopped stream's spec (id and slot are fixed; names only, never a key value). Rolled back if the Mac refuses. |
+| `obs_restart` | Stop then start one stream, with the same refusals as `obs_start` checked first. |
 | `obs_stream_reconcile` | Re-create a `missing_on_host` stream from its stored spec and slot. |
 | `obs_stream_sync_secrets` | Deliver a stream's page key from the vault to a 0600 file on the Mac (upload only, never an exec string). |
 | `obs_start` / `obs_stop` | Deliver the stream key and start streaming / stop that stream's output and OBS. A real ingest needs `takeover=true`; the app never stops another streamer. Two streams sharing a key are refused. |
