@@ -20,6 +20,7 @@ out its actions. Rules that are not negotiable:
 """
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import os
@@ -161,7 +162,7 @@ def decide(facts: dict, state: dict, now: float, cfg: dict) -> tuple[dict, list]
             actions += _alert(ss, "unrestartable:" + found["code"], "OBS stream '%s' is failing and a restart will not fix it: %s" % (sid, found["reason"]))
             continue
         # restartable: confirm with a second verify before acting
-        if v2 is None or assess(v2, ss, interval)["kind"] == "healthy":
+        if v2 is None or assess(v2, ss, interval)["kind"] != "restartable":
             ss["suspect"] = found["code"]
             continue
         ep = ss.get("episode") or {"attempts": 0, "last_attempt_at": 0.0, "failed": False, "reason": found["reason"]}
@@ -235,13 +236,22 @@ def send_telegram(text: str) -> bool:
                                  data=json.dumps({"title": ALERT_TITLE, "text": text}).encode())
     try:
         with urllib.request.urlopen(req, timeout=15) as resp:  # noqa: S310
-            return 200 <= resp.status < 300
+            if not 200 <= resp.status < 300:
+                return False
+            try:
+                body = json.loads(resp.read().decode("utf-8", "replace") or "{}")
+            except ValueError:
+                return True
+            if isinstance(body, dict) and (int(body.get("failed") or 0) > 0 or body.get("ok") is False):
+                log.warning("obs monitor: telegram alert only partly delivered: %s", str(body)[:200])
+                return False
+            return True
     except (urllib.error.URLError, OSError, ValueError) as exc:
         log.warning("obs monitor: telegram alert not sent: %s", exc)
         return False
 
 
-def gather(cfg: dict, config: dict, sleep=time.sleep) -> dict:
+def gather(cfg: dict, config: dict, sleep=time.sleep, state: dict | None = None) -> dict:
     """Facts for ``decide``: one host status, plus verify (twice when it fails) for each
     stream the Mac says is intended to run."""
     reg = registry.Registry().list()
@@ -250,13 +260,15 @@ def gather(cfg: dict, config: dict, sleep=time.sleep) -> dict:
              "shipped_agent_version": host.shipped_agent_version(), "streams": {}}
     for sid, entry in (st.get("streams") or {}).items():
         f = {"registered": bool(entry.get("registered")), "autostart": bool((reg.get(sid) or {}).get("autostart")),
-             "state": entry.get("state"), "intended": entry.get("intended") is True,
+             "state": entry.get("state"),
+             "intended": (entry["intended"] if entry.get("intended") is not None else entry.get("streaming")) is True,
              "restarts_last_hour": entry.get("restarts_last_hour") or 0,
              "auto_restart_blocked": entry.get("auto_restart_blocked") or "", "error": entry.get("error")}
         if facts["host_state"] not in HOST_SKIP and f["registered"] and f["intended"] and f["state"] != "missing_on_host":
             try:
                 f["verify"] = host.stream_verify(sid)
-                if assess(f["verify"], {}, 120)["kind"] in ("restartable",):
+                prior = copy.deepcopy(((state or {}).get("streams") or {}).get(sid) or {})
+                if assess(f["verify"], prior, cfg["monitor_interval_s"])["kind"] == "restartable":
                     sleep(CONFIRM_DELAY_S)
                     f["verify2"] = host.stream_verify(sid)
             except (host.AgentError, remote_host.HostOffline, remote_host.HostCommandFailed, remote_host.NotConfigured) as exc:
@@ -269,7 +281,7 @@ def run_once(config: dict, now: float | None = None, sleep=time.sleep) -> dict:
     now = time.time() if now is None else now
     cfg = settings.resolve(config)
     state = load_state()
-    facts = gather(cfg, config, sleep)
+    facts = gather(cfg, config, sleep, state)
     pushed = state.get("pushed") or {}
     want = {"auto_restart": cfg["auto_restart"], "restart_cap_per_hour": cfg["restart_cap_per_hour"],
             "agent_version": facts.get("agent_version")}

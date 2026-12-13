@@ -203,3 +203,28 @@ def test_an_autostart_stream_resumes_after_a_mac_restart_but_others_do_not(tmp_p
     other = mk(tmp_path, "office", 0)
     other.alive = lambda: False
     assert other.resume_if_streaming() is False
+
+
+def test_load_streams_restores_autostart_intent_when_there_is_no_obs_to_adopt(ha, tmp_path, monkeypatch):
+    st = mk(tmp_path, "office", 0, autostart=True)
+    os.makedirs(os.path.join(st.dir, "secrets"), mode=0o700, exist_ok=True)
+    (pathlib.Path(st.dir) / "secrets" / "session.json").write_text(json.dumps({"server": "rtmp://127.0.0.1/x", "key": KEY}))
+    (pathlib.Path(st.dir) / "desired.json").write_text(json.dumps({"streaming": True, "server": "rtmp://127.0.0.1/x"}))
+    st.alive, st.adopt, st.start_servers = (lambda: False), (lambda: False), (lambda: None)
+    monkeypatch.setattr(agent, "new_stream", lambda cfg: st)
+    os.makedirs(os.path.join(agent.ROOT, "streams", "office"), exist_ok=True)
+    (pathlib.Path(agent.ROOT) / "streams" / "office" / "stream.json").write_text(json.dumps({"id": "office"}))
+    agent.STREAMS.clear()
+    agent.load_streams()
+    assert agent.STREAMS["office"].streaming is True
+
+
+def test_a_second_recover_is_refused_while_the_first_worker_is_queued(ha, tmp_path, monkeypatch):
+    a = stream(tmp_path, "office", 0)
+    queued = []
+    monkeypatch.setattr(agent.threading, "Thread", lambda target, args=(), daemon=True: type(
+        "T", (), {"start": lambda self: queued.append(1)})())
+    agent.recover_stream(a)
+    with pytest.raises(ValueError, match="already being recovered"):
+        agent.recover_stream(a)
+    assert len(queued) == 1 and a.restart_stamps().__len__() == 1

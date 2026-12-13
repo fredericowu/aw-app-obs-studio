@@ -139,8 +139,8 @@ def load_streams():
             log("stream dir %s skipped: %s" % (sid, e))
             continue
         s.start_servers()
-        if s.adopt():
-            s.resume_if_streaming()
+        s.adopt()
+        s.resume_if_streaming()    # also with no OBS to adopt (reboot): an autostart stream regains its intent
         STREAMS[sid] = s
 
 
@@ -301,12 +301,13 @@ def recover_stream(s):
     with LOCK:
         if not s.streaming:
             raise ValueError("stream %s is not intended to run: not recovering it" % s.id)
-        if s.hold and s.bring_lock.locked():
+        if s.recovering:
             raise ValueError("stream %s is already being recovered" % s.id)
         ok, why = auto_restart_gate(s, time.time())
         if not ok:
             raise ValueError("not restarting stream %s: %s" % (s.id, why))
         s.hold = True              # the supervisor must not race the relaunch
+        s.recovering = True        # reserved under LOCK, before the worker exists
         s.note_auto_restart(time.time())
     threading.Thread(target=_recover_run, args=(s,), daemon=True).start()
 
@@ -327,6 +328,7 @@ def _recover_run(s):
         s.set_error("recover failed: %s" % e)
     finally:
         s.hold = False
+        s.recovering = False
 
 
 def bring_up_and_stream(s):

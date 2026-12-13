@@ -269,3 +269,47 @@ def test_manifest_declares_the_monitor_settings_and_tool():
     assert props["monitor_interval_s"]["default"] == 120 and props["auto_restart"]["default"] is True
     assert props["restart_cap_per_hour"]["default"] == 3
     assert "obs_monitor_status" in m["contributes"]["mcp"]["provides"]
+
+
+def test_a_relaunched_process_in_the_second_sample_is_not_a_confirmation():
+    young = good()
+    young["process"]["uptime_s"] = 8
+    _, actions = step(facts(bad("process"), verify2=young))
+    assert "recover" not in kinds(actions)
+
+
+def test_stale_fetch_uses_the_saved_polling_history_when_gathering(monkeypatch):
+    stale = good()
+    stale["page"]["last_ok_age_s"] = 500
+    stale["page"]["upstream_ok_total"] = 40
+    monkeypatch.setattr(host, "stream_verify", lambda sid: stale)
+    monkeypatch.setattr(host, "shipped_agent_version", lambda: 4)
+    monkeypatch.setattr(status, "obs_status", lambda c: {"state": "sending"})
+    monkeypatch.setattr(status, "with_streams", lambda st, reg: {
+        "state": "sending", "agent_version": 4, "streams": {"office": {"registered": True, "state": "sending", "intended": True}}})
+    monkeypatch.setattr(registry.Registry, "list", lambda self: {"office": {}})
+    state = {"streams": {"office": {"polls_seen": True, "last_ok_total": 40}}}
+    got = monitor.gather(CFG, {}, sleep=lambda s: None, state=state)
+    assert got["streams"]["office"]["verify2"] is stale
+    assert "verify2" not in monitor.gather(CFG, {}, sleep=lambda s: None, state={})["streams"]["office"]
+
+
+def test_a_v3_snapshot_without_intended_falls_back_to_streaming(monkeypatch):
+    monkeypatch.setattr(host, "stream_verify", lambda sid: good())
+    monkeypatch.setattr(host, "shipped_agent_version", lambda: 4)
+    monkeypatch.setattr(status, "obs_status", lambda c: {"state": "sending"})
+    monkeypatch.setattr(status, "with_streams", lambda st, reg: {
+        "state": "sending", "agent_version": 3, "streams": {"office": {"registered": True, "state": "sending", "streaming": True, "intended": None}}})
+    monkeypatch.setattr(registry.Registry, "list", lambda self: {"office": {}})
+    assert monitor.gather(CFG, {}, sleep=lambda s: None)["streams"]["office"]["intended"] is True
+
+
+@pytest.mark.parametrize("body,sent", [({"ok": True, "sent": 2, "failed": 0}, True), ({"ok": True, "sent": 1, "failed": 1}, False)])
+def test_telegram_partial_delivery_counts_as_a_failed_alert(monkeypatch, body, sent):
+    class R:
+        status = 200
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self): return json.dumps(body).encode()
+    monkeypatch.setattr(monitor.urllib.request, "urlopen", lambda req, timeout=0: R())
+    assert monitor.send_telegram("x") is sent
