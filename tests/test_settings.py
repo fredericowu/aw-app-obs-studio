@@ -262,3 +262,72 @@ def test_list_hosts_maps_the_backend_collection(monkeypatch):
     monkeypatch.setattr(urllib.request, "urlopen", fake)
     assert remote_host.list_hosts() == [{"id": "abc", "name": "Mac mini", "online": True, "os": "darwin"}]
     assert seen["url"] == "http://backend/api/workspaces/aw/remote-hosts" and seen["auth"] == "Bearer tok"
+
+
+def test_restart_reads_the_keys_before_it_stops_anything(mac, monkeypatch):
+    add(page_key_secret="page_k")
+
+    def refuse(name, reason):
+        raise secrets_client.SecretError("secret does not exist")
+    monkeypatch.setattr(secrets_client, "fetch_secret", refuse)
+    with pytest.raises(secrets_client.SecretError):
+        run("obs_restart", stream="radio", rtmp_server=LOCAL)
+    assert not [c for c in mac.cmds if "/stream/stop" in c]       # the running stream is left running
+    # a page-key refusal (stream key fine) also happens before the stop
+    monkeypatch.setattr(secrets_client, "fetch_secret",
+                        lambda name, reason: KEY if name == "yt_radio" else refuse(name, reason))
+    with pytest.raises(secrets_client.SecretError):
+        run("obs_restart", stream="radio", rtmp_server=LOCAL)
+    assert not [c for c in mac.cmds if "/stream/stop" in c]
+
+
+def test_a_failed_update_cannot_roll_back_a_later_successful_one(mac, monkeypatch):
+    import threading
+    add()
+    release, a_in_put = threading.Event(), threading.Event()
+    calls = []
+
+    def put(spec, max_streams, override=None):
+        calls.append(spec["page_url"])
+        if spec["page_url"].endswith("/a"):
+            a_in_put.set()
+            release.wait(5)
+            raise host.AgentError("refused")
+    monkeypatch.setattr(host, "stream_put", put)
+    errs = []
+    ta = threading.Thread(target=lambda: errs.append(_try(lambda: run(
+        "obs_stream_update", stream="radio", page_url="https://h.test/a"))))
+    ta.start()
+    assert a_in_put.wait(5)
+    tb = threading.Thread(target=lambda: _try(lambda: run("obs_stream_update", stream="radio", page_url="https://h.test/b")))
+    tb.start()
+    tb.join(0.3)
+    assert tb.is_alive()               # B waits for A: the per-stream operation is serialized
+    release.set()
+    ta.join(5); tb.join(5)
+    assert calls == ["https://h.test/a", "https://h.test/b"]
+    assert registry.Registry().get("radio")["page_url"] == "https://h.test/b"   # B's success survived A's rollback
+
+
+def _try(fn):
+    try:
+        return fn()
+    except Exception as exc:  # noqa: BLE001
+        return exc
+
+
+def test_page_asset_denials_from_the_agent_become_an_ensure_scope_action():
+    items = needs_action.from_verify("office", {"page": {"ok": True, "blocked_paths": ["/reload.js"],
+                                                         "warning": "upstream returned 403"}, "audio": {}})
+    assert items and items[0]["action"]["kind"] == "ensure-scope" and "/reload.js" in items[0]["text"]
+    both = needs_action.from_verify("office", {"page": {"blocked_paths": ["/reload.js"]},
+                                               "audio": {"blocked_paths": ["/live.m3u8"]}})
+    assert len([i for i in both if i["action"] and i["action"]["kind"] == "ensure-scope"]) == 1
+
+
+def test_panel_confirmations_live_on_the_button_and_add_never_overwrites_a_key():
+    s = _script()
+    assert "armed[" not in s and "dataset.armed" in s          # a redraw replaces the button and its confirmation
+    assert "revokeObjectURL" in s
+    add_fn = s[s.index("$('add-btn').onclick"):]
+    assert add_fn.index("already exists") < add_fn.index("storeSecret(keyname")

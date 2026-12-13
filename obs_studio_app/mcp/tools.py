@@ -7,6 +7,8 @@ import hashlib
 import hmac
 import json
 import secrets as _secrets
+import threading
+import threading
 from typing import Callable
 from urllib.parse import urlsplit
 
@@ -73,11 +75,12 @@ def _obs_stream_list(args: dict) -> str:
     return json.dumps(status.with_streams(out, _reg().list()).get("streams", {}), indent=2)
 
 
-def _sync_page_key(sid: str, entry: dict, override) -> dict:
+def _sync_page_key(sid: str, entry: dict, override, value: str | None = None) -> dict:
     name = entry.get("page_key_secret")
     if not name:
         return {"page_key": "not configured (no page_key_secret on this stream)"}
-    value = secrets_client.fetch_secret(name, f"obs-studio: deliver the page key for stream {sid}")
+    if value is None:
+        value = secrets_client.fetch_secret(name, f"obs-studio: deliver the page key for stream {sid}")
     host.sync_page_key(sid, value, override)
     return {"page_key": "synced"}
 
@@ -164,12 +167,17 @@ def _start_plan(args: dict) -> dict:
             "takeover": takeover, "local": local}
 
 
-def _deliver_and_start(plan: dict, override) -> str:
+def _deliver_and_start(plan: dict, override, stop_first: bool = False) -> str:
+    """Deliver the keys and start. With ``stop_first`` (restart) the stop comes only
+    AFTER every vault read has succeeded, so a refused or missing key never takes a
+    running stream down."""
     sid, entry, server, takeover = plan["sid"], plan["entry"], plan["server"], plan["takeover"]
     key = secrets_client.fetch_secret(plan["secret_name"], f"obs-studio: deliver the stream key for stream {sid}")
     try:
         if entry.get("page_key_secret"):
             _sync_page_key(sid, entry, override)
+        if stop_first:
+            host.stream_stop(sid, override)
         host.sync_stream_key(sid, key, server, override)
         out = host.stream_start(sid, takeover, server, override)
     except Exception as exc:
@@ -191,10 +199,26 @@ def _obs_restart(args: dict) -> str:
     """Stop then start one stream. Same refusals as ``obs_start``, all checked
     BEFORE the stop, so a refused restart leaves a running stream running."""
     plan = _start_plan(args)
-    override = _override(args)
-    host.stream_stop(plan["sid"], override)
-    started = json.loads(_deliver_and_start(plan, override))
+    started = json.loads(_deliver_and_start(plan, _override(args), stop_first=True))
     return json.dumps({**started, "restarted": True}, indent=2)
+
+
+_UPDATE_LOCKS: dict[str, threading.Lock] = {}
+_UPDATE_LOCKS_GUARD = threading.Lock()
+
+
+def _update_lock(sid: str) -> threading.Lock:
+    with _UPDATE_LOCKS_GUARD:
+        return _UPDATE_LOCKS.setdefault(sid, threading.Lock())
+
+
+_update_locks: dict = {}
+_update_locks_guard = threading.Lock()
+
+
+def _update_lock(sid: str) -> threading.Lock:
+    with _update_locks_guard:
+        return _update_locks.setdefault(sid, threading.Lock())
 
 
 def _obs_stream_update(args: dict) -> str:
@@ -206,12 +230,13 @@ def _obs_stream_update(args: dict) -> str:
     for k in ("key", "value", "stream_key", "page_key"):
         if k in args:
             raise registry.RegistryError(f"'{k}' is not accepted: pass a vault secret NAME, never a value")
-    old, new = _reg().update(sid, changes)
-    try:
-        host.stream_put(new, _max_streams(), _override(args))
-    except Exception:
-        _reg().restore(sid, old)  # nothing half-edited on a refused push
-        raise
+    with _update_lock(sid):  # registry write, Mac push and rollback are one step per stream
+        old, new = _reg().update(sid, changes)
+        try:
+            host.stream_put(new, _max_streams(), _override(args))
+        except Exception:
+            _reg().restore(sid, old)  # nothing half-edited on a refused push
+            raise
     return json.dumps({"stream": new}, indent=2)
 
 

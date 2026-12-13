@@ -91,7 +91,7 @@ const API = '/api/apps/obs-studio';
 const SECRETS = '/api/apps/secrets';
 const LOCAL = ['127.0.0.1', 'localhost', '::1'];
 let state = null, secretsList = null, hostsLoaded = false, pollTimer = null;
-const verifyCache = {}, notes = {}, shots = {}, armed = {};
+const verifyCache = {}, notes = {}, shots = {};
 
 function el(tag, cls, text) { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; }
 function $(id) { return document.getElementById(id); }
@@ -231,6 +231,7 @@ function streamCard(sid, s) {
     layers.appendChild(pill('YouTube', yt.live === true ? true : (yt.live === false ? false : null), yt.state || yt.error));
     layers.appendChild(el('span', 'mut', ' checked ' + v.at));
     ['process', 'websocket', 'page', 'audio'].forEach(k => { const e = (vr[k] || {}).error; if (e) layers.appendChild(el('div', 'msg bad', k + ': ' + e)); });
+    if ((vr.page || {}).warning && !(vr.page || {}).error) layers.appendChild(el('div', 'msg bad', 'page: ' + vr.page.warning));
   } else layers.appendChild(el('div', 'mut', 'Not verified yet: press Verify.'));
   c.appendChild(layers);
 
@@ -281,9 +282,9 @@ function streamCard(sid, s) {
   };
   const guarded = (verb, label) => mk(label, verb === 'start' ? 'primary' : '', async (b) => {
     if (!realIngest) return act(verb, label, false);
-    const key = sid + ':' + verb;
-    if (armed[key] !== true) { armed[key] = true; b.className = 'armed'; b.textContent = 'Confirm: ' + label + ' "' + sid + '" and take over the live broadcast'; setTimeout(() => { armed[key] = false; b.className = verb === 'start' ? 'primary' : ''; b.textContent = label; }, 8000); return; }
-    armed[key] = false; act(verb, label, true);
+    // armed lives on this button element: a redraw replaces the button and with it the confirmation
+    if (b.dataset.armed !== '1') { b.dataset.armed = '1'; b.className = 'armed'; b.textContent = 'Confirm: ' + label + ' "' + sid + '" and take over the live broadcast'; setTimeout(() => { b.dataset.armed = ''; b.className = verb === 'start' ? 'primary' : ''; b.textContent = label; }, 8000); return; }
+    b.dataset.armed = ''; act(verb, label, true);
   });
   guarded('start', 'Start');
   mk('Stop', '', () => act('stop', 'Stop', false));
@@ -299,12 +300,11 @@ function streamCard(sid, s) {
     say('capturing...', '');
     const res = await fetch(API + '/streams/' + encodeURIComponent(sid) + '/screenshot.png').catch(e => null);
     if (!res || !res.ok) { const d = res ? await res.json().catch(() => ({})) : {}; say('Screenshot FAILED: ' + errText(d, res ? res.status : 0, 'screenshot'), 'bad'); return; }
-    shots[sid] = URL.createObjectURL(await res.blob()); say('Screenshot captured ' + new Date().toLocaleTimeString() + '.', 'ok'); render();
+    if (shots[sid]) URL.revokeObjectURL(shots[sid]); shots[sid] = URL.createObjectURL(await res.blob()); say('Screenshot captured ' + new Date().toLocaleTimeString() + '.', 'ok'); render();
   });
   const rm = mk('Remove', 'danger', async (b) => {
-    const key = sid + ':remove';
-    if (armed[key] !== true) { armed[key] = true; b.className = 'armed'; b.textContent = 'Confirm: remove "' + sid + '"'; setTimeout(() => { armed[key] = false; b.className = 'danger'; b.textContent = 'Remove'; }, 8000); return; }
-    armed[key] = false; say('removing...', '');
+    if (b.dataset.armed !== '1') { b.dataset.armed = '1'; b.className = 'armed'; b.textContent = 'Confirm: remove "' + sid + '"'; setTimeout(() => { b.dataset.armed = ''; b.className = 'danger'; b.textContent = 'Remove'; }, 8000); return; }
+    b.dataset.armed = ''; say('removing...', '');
     const r = await call('DELETE', API + '/streams/' + encodeURIComponent(sid));
     say(r.ok ? 'Removed.' : 'Remove FAILED: ' + errText(r.data, r.status, 'remove'), r.ok ? 'ok' : 'bad'); refresh();
   });
@@ -353,6 +353,9 @@ $('add-btn').onclick = async () => {
   const m = $('add-msg'), id = $('a-id').value.trim(), url = $('a-url').value.trim(), keyname = $('a-keyname').value.trim(), key = $('a-key').value;
   if (!id || !url) { msg(m, 'A name and a page URL are required.', 'bad'); return; }
   if (key && !keyname) { msg(m, 'Give the key a secret name.', 'bad'); return; }
+  await loadSecrets();
+  if (state && state.streams && state.streams[id]) { msg(m, 'A stream named "' + id + '" already exists. Nothing was changed.', 'bad'); return; }
+  if (key && secretState(keyname) === 'exists') { msg(m, 'A secret named "' + keyname + '" already exists, and Add never overwrites a stored key. Pick another secret name, or rotate that key from its stream row.', 'bad'); return; }
   if (key) { msg(m, 'Storing the key in Secrets...', ''); const s = await storeSecret(keyname, key, $('a-grant').checked); $('a-key').value = ''; if (!s.ok) { msg(m, 'FAILED: ' + s.error, 'bad'); return; } }
   const spec = {id, page_url: url, audio: $('a-audio').value, autostart: $('a-auto').checked};
   if (keyname) spec.stream_key_secret = keyname;
