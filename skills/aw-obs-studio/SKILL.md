@@ -60,6 +60,7 @@ verify, bench, screenshot, ensure-scope).
 | `obs_stream_sync_secrets` | `stream`. Re-deliver the page key from the vault. |
 | `obs_start` | `stream`, `takeover`, optional `rtmp_server`. Returns at once; poll `obs_status` until `sending` (about 25 s). |
 | `obs_restart` | `stream`, `takeover`. Stop then start that stream only. Same refusals as `obs_start`, checked before the stop. |
+| `obs_monitor_status` | Read-only. Monitor interval, auto-restart, cap, last run, and per stream its episode (attempts, `failed` latch, reason). |
 | `obs_ensure_scope` | `scope` (default `office-live-read`), `dry_run`. Adds the sound=1 GET paths to the page key's scope; never edits or removes a rule. |
 | `obs_stop` | `stream`. Output and that stream's OBS only. |
 | `obs_verify` | `stream`. Layers below, about 5 s. |
@@ -84,8 +85,38 @@ reconcile, re-sync secrets) and plain text where there is no button.
 - **Ensure scope** appears in Needs action when a Verify shows the page key's scope
   blocks an audio path or the page got a 403. It runs `obs_ensure_scope` (same logic as
   `aw-workspace-cli obs-studio ensure-scope`, now in `obs_studio_app/scope.py`).
-- **Not in the panel yet:** the health monitor controls (shown disabled until the
-  monitor ships).
+- **Health monitor** controls (interval, auto-restart, cap) are live; see below.
+
+## Health monitor
+
+One recurring check (every `monitor_interval_s`, default 120; leader-leased in the app
+process) over every registered stream; a stream added later is picked up on the next
+tick. Settings: `monitor_interval_s` 120, `auto_restart` true, `restart_cap_per_hour` 3.
+
+- **Intended to run** = `desired.json` on the Mac: written only by an explicit Start,
+  deleted by Stop or remove. A deliberate Stop or a removal is never undone, and a Stop
+  during a recover wins. After an agent or Mac restart, an `autostart` stream with a
+  delivered key is revived.
+- **Checks:** `obs_verify` layers plus content: the page cover screen past a 90 s start
+  grace (the fresh-add stall), a stuck CONNECTING/RECONNECTING pill, no successful
+  upstream request at all (empty scene while OBS sends), and a stale last fetch only for
+  a page that has shown it polls. Confirmed by a second verify 10 s later. YouTube is
+  advisory and never a restart trigger. The monitor does not read the vault, so a key
+  mismatch is not checked here (it shows in Verify).
+- **Ladder:** `POST /streams/<id>/recover` on the Mac (restarts that stream's OBS only,
+  keeps streaming/takeover/session/desired.json), wait one interval, one more, then
+  `failed` is latched, one Telegram alert, nothing further until it is healthy again
+  (silent reset, no recovery message). It never calls obs_stop or obs_start.
+- **One authority:** the Mac agent keeps a persisted per-stream ledger of AUTOMATIC
+  restarts. The watchdog's RESTART_OBS, the supervisor's relaunch of a dead OBS and
+  /recover all share it: `auto_restart` off or the rolling-hour cap spent stops all
+  three, so a hand-killed OBS is not relaunched either until an explicit Start.
+  The app pushes the policy to the agent at the next tick after a Settings save.
+- **Reported once, never restarted:** scope 401/403, setup_error, missing_on_host (only for
+  `autostart` streams), an agent older than this app (404 on recover: "agent out of date",
+  no stop/start fallback), host offline or not installed.
+- Telegram goes through the runners app's `telegram-report` for restart and failure
+  events only; healthy checks are silent.
 
 ## States
 

@@ -46,6 +46,7 @@
         "obs_restart",
         "obs_stop",
         "obs_verify",
+        "obs_monitor_status",
         "obs_bench",
         "obs_screenshot"
       ]
@@ -90,6 +91,25 @@
         "minimum": 1,
         "maximum": 8,
         "description": "How many streams may exist and run at once. Raise it only with a passing concurrent bench for that many streams."
+      },
+      "monitor_interval_s": {
+        "type": "integer",
+        "default": 120,
+        "minimum": 30,
+        "maximum": 3600,
+        "description": "How often the health monitor checks every intended-running stream, in seconds."
+      },
+      "auto_restart": {
+        "type": "boolean",
+        "default": true,
+        "description": "Let the monitor, and the Mac agent's own watchdog, restart an intended-running stream that is unhealthy. Off: failures are only reported."
+      },
+      "restart_cap_per_hour": {
+        "type": "integer",
+        "default": 3,
+        "minimum": 0,
+        "maximum": 20,
+        "description": "At most this many automatic restarts per stream in any rolling hour (watchdog relaunches included)."
       }
     },
     "required": []

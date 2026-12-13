@@ -27,7 +27,7 @@ OBS_SHA256 = "92212873b6f84c54285203cac3f846590ac00dfad76b312cf266100ff5edf0c8"
 
 LABEL = "com.aw.obs-studio-agent"
 AGENT_SRC = pathlib.Path(__file__).parent / "agent"
-AGENT_FILES = ("agent.py", "streams.py", "relay.py", "obs_ws.py", "watchdog.py")
+AGENT_FILES = ("agent.py", "streams.py", "relay.py", "obs_ws.py", "watchdog.py", "ledger.py")
 CONTROL = "http://127.0.0.1:47810"
 CALL_TIMEOUT_S = 25
 
@@ -126,6 +126,34 @@ def stream_put(spec: dict, max_streams: int, host_override: str | None = None) -
     agent_call("/settings", {"max_streams": int(max_streams)}, host_override)
     sid = registry.require_id(spec.get("id"))
     return agent_call(f"/streams/{sid}", spec, host_override, method="PUT")
+
+
+class AgentOutOfDate(AgentError):
+    """The Mac agent predates a verb the app now uses: update it from Settings."""
+
+
+def agent_settings(auto_restart: bool, restart_cap_per_hour: int, host_override: str | None = None) -> dict:
+    """Tell the Mac agent the restart policy its own watchdog must obey."""
+    try:
+        return agent_call("/settings", {"auto_restart": bool(auto_restart),
+                                        "restart_cap_per_hour": int(restart_cap_per_hour)}, host_override)
+    except AgentError as exc:
+        if "max_streams must" in str(exc):   # an agent older than v4 only knows max_streams
+            raise AgentOutOfDate("agent out of date: it cannot take the restart policy; "
+                                 "Install / Update OBS in Settings") from None
+        raise
+
+
+def stream_recover(stream_id: str, host_override: str | None = None) -> dict:
+    """Restart ONE intended-running stream's OBS on the Mac, keeping its intent.
+    An old agent answers 404: that is reported, never worked around with stop/start."""
+    sid = registry.require_id(stream_id)
+    try:
+        return agent_call(f"/streams/{sid}/recover", {}, host_override)
+    except AgentError as exc:
+        if str(exc).strip() == "not found":
+            raise AgentOutOfDate("agent out of date: it has no /recover; Install / Update OBS in Settings") from None
+        raise
 
 
 def stream_delete(stream_id: str, host_override: str | None = None) -> dict:

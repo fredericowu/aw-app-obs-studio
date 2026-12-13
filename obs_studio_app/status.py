@@ -128,7 +128,9 @@ def with_streams(out: dict, registered: dict) -> dict:
             entry.update(state=h.get("state", "unknown"), obs=h.get("obs"), page_key=h.get("page_key"),
                          ports=h.get("ports"), page=h.get("page"), key_delivered=h.get("key_delivered"),
                          streaming=h.get("streaming"), takeover=h.get("takeover"),
-                         watchdog=h.get("watchdog"), audio=h.get("audio"))
+                         watchdog=h.get("watchdog"), audio=h.get("audio"), intended=h.get("intended"),
+                         restarts_last_hour=h.get("restarts_last_hour"),
+                         auto_restart_blocked=h.get("auto_restart_blocked"))
             if h.get("error"):
                 entry["error"] = h["error"]
         merged[sid] = entry

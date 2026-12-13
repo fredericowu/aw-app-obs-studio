@@ -12,7 +12,7 @@ import threading
 from typing import Callable
 from urllib.parse import urlsplit
 
-from .. import host, registry, remote_host, scope, secrets_client, settings, status, youtube
+from .. import host, monitor, registry, remote_host, scope, secrets_client, settings, status, youtube
 
 DEFAULT_RTMP_SERVER = "rtmps://a.rtmps.youtube.com:443/live2"
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
@@ -203,15 +203,6 @@ def _obs_restart(args: dict) -> str:
     return json.dumps({**started, "restarted": True}, indent=2)
 
 
-_UPDATE_LOCKS: dict[str, threading.Lock] = {}
-_UPDATE_LOCKS_GUARD = threading.Lock()
-
-
-def _update_lock(sid: str) -> threading.Lock:
-    with _UPDATE_LOCKS_GUARD:
-        return _UPDATE_LOCKS.setdefault(sid, threading.Lock())
-
-
 _update_locks: dict = {}
 _update_locks_guard = threading.Lock()
 
@@ -275,6 +266,21 @@ def _obs_verify(args: dict) -> str:
     out.update(_key_matches_vault(sid, entry, override))
     out["youtube"] = youtube.watch_state(entry.get("youtube_broadcast_id"))
     out["ok"] = bool(out.get("ok") and out.get("key_matches_vault") is True)
+    return json.dumps(out, indent=2)
+
+
+def _obs_monitor_status(args: dict) -> str:
+    """Read-only: the health monitor's settings and what it last saw and did. Writes
+    nothing and calls no tool that changes a stream."""
+    cfg = settings.resolve(current_config())
+    state = monitor.load_state()
+    out = {"enabled": True, "interval_s": cfg["monitor_interval_s"], "auto_restart": cfg["auto_restart"],
+           "restart_cap_per_hour": cfg["restart_cap_per_hour"], "checked_at": state.get("checked_at"),
+           "last_run": state.get("last_run"), "streams": state.get("streams") or {},
+           "host_alerts": [k for k in state.get("reported", [])]}
+    if args.get("stream"):
+        sid = _stream_arg(args)
+        out["streams"] = {sid: out["streams"].get(sid) or {}}
     return json.dumps(out, indent=2)
 
 
@@ -406,6 +412,12 @@ TOOLS = [
                         "properties": {"stream": _STREAM, **_HOST_PROP}},
     },
     {
+        "name": "obs_monitor_status",
+        "description": "Read-only: the health monitor's interval, auto-restart and cap, when it last ran, and per "
+                       "stream its episode (attempts, failed latch, last reason). Changes nothing.",
+        "inputSchema": {"type": "object", "properties": {"stream": _STREAM}},
+    },
+    {
         "name": "obs_ensure_scope",
         "description": "Idempotently add the paths the Office page needs with sound=1 to the page key's scope "
                        "(default 'office-live-read'). Adds separate GET-only rules; never edits or removes one. "
@@ -439,5 +451,5 @@ HANDLERS = {"obs_status": _obs_status, "obs_install": _obs_install, "obs_stream_
             "obs_restart": _obs_restart,
             "obs_stream_reconcile": _obs_stream_reconcile,
             "obs_stream_sync_secrets": _obs_stream_sync_secrets, "obs_bench": _obs_bench,
-            "obs_ensure_scope": _obs_ensure_scope, "obs_start": _obs_start, "obs_stop": _obs_stop, "obs_verify": _obs_verify,
+            "obs_ensure_scope": _obs_ensure_scope, "obs_monitor_status": _obs_monitor_status, "obs_start": _obs_start, "obs_stop": _obs_stop, "obs_verify": _obs_verify,
             "obs_screenshot": _obs_screenshot}
