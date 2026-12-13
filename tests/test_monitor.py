@@ -25,6 +25,8 @@ def bad(code="cover"):
         v["page"].update(ok=False, covered=True)
     elif code == "connecting":
         v["page"].update(ok=False, conn_state="connecting", upstream_ok_total=0)
+    elif code == "no-access":
+        v["page"].update(ok=False, conn_state="no-access", upstream_ok_total=40)
     elif code == "process":
         v["process"].update(ok=False)
     elif code == "scope":
@@ -313,3 +315,12 @@ def test_telegram_partial_delivery_counts_as_a_failed_alert(monkeypatch, body, s
         def read(self): return json.dumps(body).encode()
     monkeypatch.setattr(monitor.urllib.request, "urlopen", lambda req, timeout=0: R())
     assert monitor.send_telegram("x") is sent
+
+
+def test_no_access_is_reported_once_and_never_restarted():
+    f = facts(bad("no-access"), verify2=bad("no-access"))
+    assert monitor.assess(bad("no-access"), {}, 120)["code"] == "no_access"
+    state, a1 = step(f)
+    assert kinds(a1) == ["alert"] and "role in The AW Office" in a1[0]["text"]
+    state, a2 = step(f, state, T0 + 120)
+    assert a2 == []

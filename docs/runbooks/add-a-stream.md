@@ -62,6 +62,18 @@ stream carries its own page URL (including query flags) and its own audio mode.
 A page that plays sound needs `&sound=1` in its `page_url` (for example
 `.../the-aw-office/?source=live&sound=1`) together with `--audio page`.
 
+### Page key needs an Office role (Office v0.63.0+)
+
+Two gates: the core scope (`ensure-scope`, includes GET `/api/world/structure` and
+`/api/world/assets/*` on `the-aw-office`) and a role in The AW Office access document
+(Settings, The AW Office, access). A key with no role sees nothing: the page pill is
+`no-access`, `obs_verify` fails the page layer, Needs action lists it, and the monitor
+reports it once without restarting OBS. Fix it by binding the key to a view-only role
+there. Rotation: put the new key in the vault under the stream's secret name, run
+`obs_stream_sync_secrets`, check `obs_verify`, then revoke the old key in the Office page.
+No key ever goes in a URL; the relay sends it as `X-Api-Key` (including SSE) and forwards
+`Last-Event-ID` so a reconnect resumes.
+
 ### Scoped page key and `sound=1` (DJ HLS audio)
 
 When the page plays the DJ live stream, the scoped page key needs GET-only

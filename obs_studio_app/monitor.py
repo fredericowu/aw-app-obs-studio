@@ -80,6 +80,10 @@ def assess(verify: dict | None, sstate: dict, interval: float) -> dict:
     if page.get("covered"):
         return {"kind": "restartable", "code": "cover", "reason": "the page cover screen is showing past the start grace"}
     conn = str(page.get("conn_state") or "")
+    if conn == "no-access":
+        return {"kind": "unrestartable", "code": "no_access",
+                "reason": "the page key has no role in The AW Office: a restart cannot fix it; "
+                          "grant it a role in Settings, The AW Office, access"}
     if conn in ("connecting", "reconnecting", "unreachable", "unconfigured"):
         return {"kind": "restartable", "code": "conn_state", "reason": "the page pill is %s, not live" % conn.upper()}
     if not page.get("upstream_ok_total"):

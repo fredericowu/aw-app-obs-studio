@@ -122,6 +122,8 @@ def _upstream():
 
         def do_GET(self):
             seen["key"] = self.headers.get("X-Api-Key")
+            seen["leid"] = self.headers.get("Last-Event-ID")
+            seen["cookie"] = self.headers.get("Cookie")
             body = b"<html><head></head><body>office</body></html>"
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
@@ -147,6 +149,16 @@ def test_relay_adds_key_injects_probe_and_binds_loopback():
         base + "/__aw/report", data=json.dumps({"fps": 31, "renderer": "Apple GPU", "errors": 0}).encode(),
         method="POST"))
     assert st.snapshot()["renderer"] == "Apple GPU"
+
+
+def test_relay_forwards_last_event_id_but_still_drops_cookies():
+    up, seen = _upstream()
+    srv = relay.make_relay(relay.Stats(), f"http://127.0.0.1:{up.server_address[1]}", lambda: "K-123", 0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    urllib.request.urlopen(urllib.request.Request(
+        f"http://127.0.0.1:{srv.server_address[1]}/x",
+        headers={"Last-Event-ID": "42", "Cookie": "aw_id=secret"}))
+    assert seen["leid"] == "42" and seen["cookie"] is None and seen["key"] == "K-123"
 
 
 def test_relay_without_key_is_503_not_a_blank_page():

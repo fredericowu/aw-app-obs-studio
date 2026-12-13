@@ -331,3 +331,10 @@ def test_panel_confirmations_live_on_the_button_and_add_never_overwrites_a_key()
     assert "revokeObjectURL" in s
     add_fn = s[s.index("$('add-btn').onclick"):]
     assert add_fn.index("already exists") < add_fn.index("storeSecret(keyname")
+
+
+def test_no_access_page_state_is_one_needs_action_item_per_stream():
+    v = {"page": {"conn_state": "no-access"}, "audio": {}, "key_matches_vault": True}
+    items = needs_action.from_verify("office", v)
+    assert len(items) == 1 and items[0]["stream"] == "office" and "no role in The AW Office" in items[0]["text"]
+    assert needs_action.from_verify("radio", v)[0]["id"] != items[0]["id"]

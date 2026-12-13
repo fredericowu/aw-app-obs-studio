@@ -198,7 +198,7 @@ def make_relay(stats, upstream_base, read_key, port):
             req = urllib.request.Request(upstream_base + self.path, data=body, method=method)
             req.add_header("X-Api-Key", key)
             req.add_header("Accept-Encoding", "identity")
-            for h in ("Accept", "Content-Type", "User-Agent"):
+            for h in ("Accept", "Content-Type", "User-Agent", "Last-Event-ID"):
                 if self.headers.get(h):
                     req.add_header(h, self.headers[h])
             try:

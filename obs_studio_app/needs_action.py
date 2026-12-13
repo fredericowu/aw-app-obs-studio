@@ -77,6 +77,10 @@ def from_verify(stream: str, verify: dict) -> list[dict]:
                            f"'{stream}': the page key's scope blocks " + ", ".join(page["blocked_paths"][:4])
                            + " (the page got a 403). Ensure the scope covers what the page loads.",
                            "ensure-scope", "Ensure scope"))
+    if (page.get("conn_state") or "") == "no-access":
+        items.append(_item(f"noaccess-{stream}", stream,
+                           f"'{stream}': the page key has no role in The AW Office, so the scene is empty. "
+                           "Give the key a role in Settings, The AW Office, access."))
     if verify.get("key_matches_vault") is False:
         items.append(_item(f"key-{stream}", stream,
                            f"'{stream}': the Mac does not hold the vault's current stream key. "

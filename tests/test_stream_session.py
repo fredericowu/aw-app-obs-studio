@@ -619,6 +619,16 @@ def test_verify_fails_when_the_page_is_stuck_connecting_despite_upstream_ok(host
     assert out["page"]["conn_state"] == "connecting" and "CONNECTING" in out["page"]["error"]
 
 
+def test_verify_fails_a_no_access_page_with_its_own_error_even_with_upstream_ok(host_agent, tmp_path, monkeypatch):
+    st = _healthy_stream(host_agent, tmp_path, monkeypatch)
+    st.stats.record_upstream(200)
+    st.stats.record_report(30, GPU, 0, "no-access")
+    out = agent.verify(st, sample_s=0)
+    assert out["page"]["ok"] is False and out["ok"] is False and out["page"]["conn_state"] == "no-access"
+    assert "no role in The AW Office" in out["page"]["error"] and "Settings" in out["page"]["error"]
+    assert "CONNECTING" not in out["page"]["error"]
+
+
 @pytest.mark.parametrize("pill", ["unreachable", "unconfigured"])
 def test_verify_fails_on_office_upstream_outage_even_with_relay_200s(host_agent, tmp_path, monkeypatch, pill):
     st = _healthy_stream(host_agent, tmp_path, monkeypatch)
