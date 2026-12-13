@@ -4,7 +4,8 @@ is unit-tested and the browser holds no policy.
 
 An item is ``{id, stream, text, action}``. ``action`` is ``None`` when no
 one-click fix exists (the text then says what a person has to do), otherwise
-``{kind, label}`` with kind one of ``install``, ``reconcile``, ``sync-secrets``.
+``{kind, label}`` with kind one of ``install``, ``reconcile``, ``sync-secrets``,
+``ensure-scope``.
 Nothing here reports healthy: no items means nothing is known to be wrong, and
 the panel says "nothing needs action" only when status itself was readable.
 """
@@ -69,13 +70,12 @@ def from_verify(stream: str, verify: dict) -> list[dict]:
     if audio.get("blocked_paths"):
         items.append(_item(f"scope-{stream}", stream,
                            f"'{stream}': the page key's scope blocks " + ", ".join(audio["blocked_paths"][:4])
-                           + ". No button here yet: run `aw-workspace-cli obs-studio ensure-scope` "
-                           "(it moves into Settings once the scope change on PR #13 has merged)."))
+                           + ".", "ensure-scope", "Ensure scope"))
     page = verify.get("page") or {}
     if page.get("error") and "403" in str(page.get("last_error") or "") and not audio.get("blocked_paths"):
         items.append(_item(f"page403-{stream}", stream,
                            f"'{stream}': the page got a 403 from an upstream request ({page.get('last_error')}). "
-                           "Check the page key's scope with `aw-workspace-cli obs-studio ensure-scope`."))
+                           "Ensure the page key's scope covers what the page loads.", "ensure-scope", "Ensure scope"))
     if verify.get("key_matches_vault") is False:
         items.append(_item(f"key-{stream}", stream,
                            f"'{stream}': the Mac does not hold the vault's current stream key. "

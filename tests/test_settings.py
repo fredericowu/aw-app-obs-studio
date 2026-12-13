@@ -203,7 +203,7 @@ def test_needs_action_rules():
     nokey = needs_action.from_status({"state": "stopped", "streams": {"radio": {"state": "stopped", "registered": True, "page_key": False}}}, 3)
     assert nokey[0]["action"]["kind"] == "sync-secrets"
     blocked = needs_action.from_verify("radio", {"audio": {"blocked_paths": ["/dj/x.m3u8"]}})
-    assert blocked[0]["action"] is None and "ensure-scope" in blocked[0]["text"]
+    assert blocked[0]["action"]["kind"] == "ensure-scope" and blocked[0]["stream"] == "radio"
     rejected = needs_action.from_verify("radio", {"audio": {"rejected_paths": ["/dj/x.m3u8"]}})
     assert rejected[0]["action"]["kind"] == "sync-secrets"
     assert needs_action.from_verify("radio", {"audio": {}, "page": {}, "key_matches_vault": True}) == []

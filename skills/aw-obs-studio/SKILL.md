@@ -60,6 +60,7 @@ verify, bench, screenshot, ensure-scope).
 | `obs_stream_sync_secrets` | `stream`. Re-deliver the page key from the vault. |
 | `obs_start` | `stream`, `takeover`, optional `rtmp_server`. Returns at once; poll `obs_status` until `sending` (about 25 s). |
 | `obs_restart` | `stream`, `takeover`. Stop then start that stream only. Same refusals as `obs_start`, checked before the stop. |
+| `obs_ensure_scope` | `scope` (default `office-live-read`), `dry_run`. Adds the sound=1 GET paths to the page key's scope; never edits or removes a rule. |
 | `obs_stop` | `stream`. Output and that stream's OBS only. |
 | `obs_verify` | `stream`. Layers below, about 5 s. |
 | `obs_bench` | `stream`, `with_streams`, `seconds`, `action=result`. Local recording only. |
@@ -80,9 +81,11 @@ reconcile, re-sync secrets) and plain text where there is no button.
 - **Real ingest:** Start and Restart ask for a second click that names the stream
   and sends `takeover=true`. A local sink needs no confirm.
 - **Edit/remove need the stream stopped.** A failed operation shows the handler's message.
-- **Not in the panel yet:** the ensure-scope button (waits for the scope change on
-  PR #13 to merge; use `aw-workspace-cli obs-studio ensure-scope`) and the health
-  monitor controls (shown disabled until the monitor ships).
+- **Ensure scope** appears in Needs action when a Verify shows the page key's scope
+  blocks an audio path or the page got a 403. It runs `obs_ensure_scope` (same logic as
+  `aw-workspace-cli obs-studio ensure-scope`, now in `obs_studio_app/scope.py`).
+- **Not in the panel yet:** the health monitor controls (shown disabled until the
+  monitor ships).
 
 ## States
 

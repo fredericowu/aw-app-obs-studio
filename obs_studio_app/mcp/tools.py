@@ -10,7 +10,7 @@ import secrets as _secrets
 from typing import Callable
 from urllib.parse import urlsplit
 
-from .. import host, registry, remote_host, secrets_client, settings, status, youtube
+from .. import host, registry, remote_host, scope, secrets_client, settings, status, youtube
 
 DEFAULT_RTMP_SERVER = "rtmps://a.rtmps.youtube.com:443/live2"
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
@@ -253,6 +253,13 @@ def _obs_verify(args: dict) -> str:
     return json.dumps(out, indent=2)
 
 
+def _obs_ensure_scope(args: dict) -> str:
+    """Add the Office page's sound=1 paths to the page key's scope (GET-only rules,
+    never edited or removed). Same logic as ``aw-workspace-cli obs-studio ensure-scope``."""
+    name = str(args.get("scope") or "office-live-read")
+    return json.dumps(scope.ensure_scope(name, args.get("dry_run") is True), indent=2)
+
+
 def _obs_bench(args: dict) -> str:
     if (args.get("action") or "start") == "result":
         return json.dumps(host.bench_result(_override(args)), indent=2)
@@ -374,6 +381,15 @@ TOOLS = [
                         "properties": {"stream": _STREAM, **_HOST_PROP}},
     },
     {
+        "name": "obs_ensure_scope",
+        "description": "Idempotently add the paths the Office page needs with sound=1 to the page key's scope "
+                       "(default 'office-live-read'). Adds separate GET-only rules; never edits or removes one. "
+                       "dry_run=true reports what would change and writes nothing.",
+        "inputSchema": {"type": "object", "properties": {
+            "scope": {"type": "string", "description": "Scope name, default office-live-read."},
+            "dry_run": {"type": "boolean"}}},
+    },
+    {
         "name": "obs_bench",
         "description": "Run the local-recording benchmark (no stream key, no RTMP) for `stream`, optionally "
                        "concurrently with `with_streams`, or read the last result with action=result. Reports "
@@ -398,5 +414,5 @@ HANDLERS = {"obs_status": _obs_status, "obs_install": _obs_install, "obs_stream_
             "obs_restart": _obs_restart,
             "obs_stream_reconcile": _obs_stream_reconcile,
             "obs_stream_sync_secrets": _obs_stream_sync_secrets, "obs_bench": _obs_bench,
-            "obs_start": _obs_start, "obs_stop": _obs_stop, "obs_verify": _obs_verify,
+            "obs_ensure_scope": _obs_ensure_scope, "obs_start": _obs_start, "obs_stop": _obs_stop, "obs_verify": _obs_verify,
             "obs_screenshot": _obs_screenshot}

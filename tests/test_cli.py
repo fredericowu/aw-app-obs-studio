@@ -60,50 +60,12 @@ def test_bench_and_status_paths(monkeypatch):
                     ("GET", "/status?stream=radio"), ("GET", "/streams")]
 
 
-WORLD = ["/layout.js", "/worldsync.js", "/worldrev.js", "/world_and_rules.json",
-         "/catalogues/core.json", "/models.js"]
-
-
-def test_merge_required_adds_a_separate_get_only_rule_and_is_idempotent():
-    base = [{"app": "the-aw-office", "paths": ["/"], "methods": ["GET"]}]
-    merged, changed = obs_studio.merge_required(base)
-    assert changed and merged[0] == base[0]
-    assert {"app": "dj", "paths": ["/live.m3u8", "/segment"], "methods": ["GET"]} in merged
-    assert {"app": "the-aw-office", "paths": ["/dj.js", "/api/dj", "/vendor/hls-1.7.5.min.js", "/reload.js"] + WORLD,
-            "methods": ["GET"]} in merged
-    again, changed2 = obs_studio.merge_required(merged)
-    assert not changed2 and again == merged
-
-
-def test_merge_required_never_widens_an_existing_dj_rule():
-    existing = {"app": "dj", "paths": ["/requests"], "methods": ["POST"]}
-    merged, changed = obs_studio.merge_required([existing])
-    assert changed and merged[0] == existing            # POST /requests stays POST-only, no GET /requests
-    assert {"app": "dj", "paths": ["/live.m3u8", "/segment"], "methods": ["GET"]} in merged
-    partial, _ = obs_studio.merge_required([{"app": "dj", "paths": ["/segment"], "methods": ["GET"]}])
-    assert partial[1]["paths"] == ["/live.m3u8"]
-    full = [{"app": "dj", "paths": ["/*"]},
-            {"app": "the-aw-office", "paths": ["/dj.js", "/api/dj", "/vendor/*", "/reload.js"] + WORLD, "methods": ["GET"]}]
-    assert obs_studio.merge_required(full) == (full, False)
-
-
-def test_ensure_scope_puts_once_and_dry_run_writes_nothing(monkeypatch, capsys):
-    calls = []
-    scopes = {"scopes": [{"id": "s1", "name": "office-live-read", "rules": []}]}
-
-    def core(method, path, body=None):
-        calls.append((method, path, body))
-        return (200, scopes if method == "GET" else {})
-    monkeypatch.setattr(obs_studio, "_core_call", core)
+def test_ensure_scope_calls_the_app_route(monkeypatch, capsys):
+    seen = []
+    monkeypatch.setattr(obs_studio, "_call", lambda m, p, **k: seen.append((m, p)) or (
+        200, {"ok": True, "result": {"scope": "office-live-read", "changed": False, "applied": False}}))
     assert obs_studio.run(["ensure-scope", "--dry-run"]) == 0
-    assert [c[0] for c in calls] == ["GET"]
-    assert obs_studio.run(["ensure-scope"]) == 0
-    assert calls[-1][0] == "PUT" and calls[-1][1].endswith("/s1")
-    assert obs_studio.run(["ensure-scope", "nope"]) == 1
-
-
-def test_merge_required_treats_empty_methods_as_any_method():
-    full = [{"app": "dj", "paths": ["/live.m3u8", "/segment"], "methods": []},
-            {"app": "the-aw-office", "paths": ["/dj.js", "/api/dj", "/vendor/hls-1.7.5.min.js", "/reload.js"] + WORLD,
-             "methods": []}]
-    assert obs_studio.merge_required(full) == (full, False)
+    assert seen == [("POST", "/ensure-scope?scope=office-live-read&dry_run=true")]
+    monkeypatch.setattr(obs_studio, "_call", lambda m, p, **k: (502, {"ok": False, "error": "no scope named 'x'"}))
+    assert obs_studio.run(["ensure-scope", "x"]) == 1
+    assert "no scope named" in capsys.readouterr().err

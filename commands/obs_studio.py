@@ -80,70 +80,14 @@ def _call(method: str, path: str, timeout: int = 28, body: dict | None = None) -
             return exc.code, {}
 
 
-# GET-only paths the Office page needs with sound=1, per app (mount-relative).
-REQUIRED = {"dj": ["/live.m3u8", "/segment"],
-            "the-aw-office": ["/dj.js", "/api/dj", "/vendor/hls-1.7.5.min.js", "/reload.js",
-                             "/layout.js", "/worldsync.js", "/worldrev.js", "/world_and_rules.json",
-                             "/catalogues/core.json", "/models.js"]}
-
-
-def _core_call(method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
-    """A framework route (not under the app prefix), with the workspace key."""
-    key = os.environ.get("AW_WORKSPACE_API_KEY") or _env_file_value("AW_WORKSPACE_API_KEY")
-    headers = {"X-Api-Key": key} if key else {}
-    data = json.dumps(body).encode() if body is not None else None
-    if data is not None:
-        headers["Content-Type"] = "application/json"
-    req = urllib.request.Request(_base() + path, method=method, headers=headers, data=data)
-    try:
-        with urllib.request.urlopen(req, timeout=20) as resp:  # noqa: S310
-            return resp.status, json.loads(resp.read() or b"{}")
-    except urllib.error.HTTPError as exc:
-        return exc.code, {}
-
-
-def _covers(rule: dict, app: str, path: str) -> bool:
-    """Does this rule already let GET reach ``path`` on ``app`` (exact or ``/*`` prefix)."""
-    if rule.get("app") != app:
-        return False
-    methods = rule.get("methods")
-    if methods and "GET" not in [m.upper() for m in methods]:
-        return False
-    return any(p == path or (p.endswith("/*") and path.startswith(p[:-1])) for p in rule.get("paths", []))
-
-
-def merge_required(rules: list) -> tuple[list, bool]:
-    """Add one separate GET-only rule per app for the paths no rule covers. Existing
-    rules are never edited: the matcher applies every method of a rule to every
-    path in it, so widening one would grant unrelated method/path pairs."""
-    out = [dict(r) for r in rules]
-    changed = False
-    for app, paths in REQUIRED.items():
-        missing = [p for p in paths if not any(_covers(r, app, p) for r in out)]
-        if missing:
-            out.append({"app": app, "paths": missing, "methods": ["GET"]})
-            changed = True
-    return out, changed
-
-
 def _ensure_scope(rest: list[str]) -> int:
     name = next((a for a in rest if not a.startswith("-")), "office-live-read")
-    code, listing = _core_call("GET", "/api/settings/api-scopes")
-    if code != 200:
-        print(f"obs-studio: could not read scopes ({code}): needs the workspace key", file=sys.stderr)
+    query = "scope=" + urllib.parse.quote(name, safe="") + ("&dry_run=true" if "--dry-run" in rest else "")
+    code, out = _call("POST", "/ensure-scope?" + query)
+    if code != 200 or out.get("ok") is False:
+        print("obs-studio: " + str(out.get("error") or f"ensure-scope failed ({code})"), file=sys.stderr)
         return 1
-    scope = next((s for s in listing.get("scopes", []) if s.get("name") == name), None)
-    if scope is None:
-        print(f"obs-studio: no scope named '{name}'", file=sys.stderr)
-        return 1
-    rules, changed = merge_required(scope.get("rules") or [])
-    if changed and "--dry-run" not in rest:
-        code, _ = _core_call("PUT", f"/api/settings/api-scopes/{scope['id']}", {"rules": rules})
-        if code != 200:
-            print(f"obs-studio: scope update refused ({code})", file=sys.stderr)
-            return 1
-    print(json.dumps({"scope": name, "changed": changed,
-                      "applied": changed and "--dry-run" not in rest}, indent=2))
+    print(json.dumps(out.get("result") or out, indent=2))
     return 0
 
 

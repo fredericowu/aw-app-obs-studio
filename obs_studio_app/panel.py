@@ -181,12 +181,13 @@ async function fix(it, btn, out) {
   let r;
   if (it.action.kind === 'install') r = await call('POST', API + '/install');
   else if (it.action.kind === 'reconcile') r = await call('POST', API + '/streams/' + encodeURIComponent(it.stream) + '/reconcile');
+  else if (it.action.kind === 'ensure-scope') r = await call('POST', API + '/ensure-scope');
   else if (it.action.kind === 'sync-secrets') r = await call('POST', API + '/streams/' + encodeURIComponent(it.stream) + '/sync-secrets');
   btn.disabled = false;
   msg(out, r.ok ? 'Done: ' + summarize(r.data) : 'FAILED: ' + errText(r.data, r.status, it.action.label), r.ok ? 'ok' : 'bad');
   if (r.ok) { delete verifyCache[it.stream]; refresh(); }
 }
-function summarize(d) { const x = d.result || d; return x.state ? String(x.state) : (x.page_key ? 'page key ' + x.page_key : 'ok'); }
+function summarize(d) { const x = d.result || d; if (x.scope) return x.changed ? 'scope updated' : 'scope already covers it'; return x.state ? String(x.state) : (x.page_key ? 'page key ' + x.page_key : 'ok'); }
 
 function pill(label, ok, detail) {
   const p = el('span', 'pill ' + (ok === true ? 'ok' : ok === false ? 'bad' : 'unk'), label + ': ' + (ok === true ? 'ok' : ok === false ? 'fail' : 'not checked'));

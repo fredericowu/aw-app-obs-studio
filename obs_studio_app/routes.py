@@ -7,7 +7,7 @@ from fastapi import Body, FastAPI, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from . import host, mcp_config, needs_action, registry, remote_host, secrets_client, status
+from . import host, mcp_config, needs_action, registry, remote_host, scope, secrets_client, status
 from .mcp import tools
 from .panel import PANEL_HTML
 
@@ -38,7 +38,7 @@ def build_routes(ctx=None) -> FastAPI:
             return data if flat else {"ok": True, "result": data}
         except (remote_host.NotConfigured, remote_host.HostOffline, remote_host.HostNotFound,
                 remote_host.HostCommandFailed, host.AgentError, registry.RegistryError,
-                secrets_client.SecretError) as exc:
+                secrets_client.SecretError, scope.ScopeError) as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
 
     @app.get("/streams")
@@ -58,6 +58,10 @@ def build_routes(ctx=None) -> FastAPI:
     async def post_sync(stream: str, remote_host_id: str = ""):
         return await run_in_threadpool(
             _tool, "obs_stream_sync_secrets", {"stream": stream, "remote_host_id": remote_host_id})
+
+    @app.post("/ensure-scope")
+    async def post_ensure_scope(scope: str = "", dry_run: bool = False):
+        return await run_in_threadpool(_tool, "obs_ensure_scope", {"scope": scope, "dry_run": dry_run})
 
     @app.post("/streams/{stream}/reconcile")
     async def post_reconcile(stream: str, remote_host_id: str = ""):

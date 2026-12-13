@@ -41,6 +41,7 @@
         "obs_stream_update",
         "obs_stream_reconcile",
         "obs_stream_sync_secrets",
+        "obs_ensure_scope",
         "obs_start",
         "obs_restart",
         "obs_stop",
