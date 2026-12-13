@@ -42,7 +42,7 @@ REQUIRED = {"dj": ["/live.m3u8", "/segment"],
             "the-aw-office": ["/dj.js", "/api/dj", "/vendor/hls-1.7.5.min.js", "/reload.js",
                              "/layout.js", "/worldsync.js", "/worldrev.js", "/world_and_rules.json",
                              "/catalogues/core.json", "/models.js",
-                              "/api/world/structure", "/api/world/assets/*"]}
+                              "/gate.js", "/api/status", "/api/world/structure", "/api/world/assets/*"]}
 
 
 def _core_call(method: str, path: str, body: dict | None = None) -> tuple[int, dict]:

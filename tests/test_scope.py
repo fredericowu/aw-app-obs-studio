@@ -5,7 +5,7 @@ from obs_studio_app import scope
 
 WORLD = ["/layout.js", "/worldsync.js", "/worldrev.js", "/world_and_rules.json",
          "/catalogues/core.json", "/models.js",
-         "/api/world/structure", "/api/world/assets/*"]
+         "/gate.js", "/api/status", "/api/world/structure", "/api/world/assets/*"]
 
 
 def test_merge_required_adds_a_separate_get_only_rule_and_is_idempotent():
@@ -77,9 +77,9 @@ def test_obs_ensure_scope_tool_and_route_share_the_same_logic(monkeypatch):
 
 
 def test_ensure_scope_dry_run_adds_the_structure_and_assets_paths_to_a_stale_rule():
-    stale = [{"app": "the-aw-office", "paths": [p for p in WORLD if "/api/world" not in p], "methods": ["GET"]},
+    stale = [{"app": "the-aw-office", "paths": [p for p in WORLD if p not in ("/gate.js", "/api/status") and "/api/world" not in p], "methods": ["GET"]},
              {"app": "dj", "paths": ["/live.m3u8", "/segment"], "methods": ["GET"]}]
     merged, changed = scope.merge_required(stale)
     assert changed and merged[:2] == stale        # additive: nothing existing edited
     assert merged[2] == {"app": "the-aw-office", "paths": ["/dj.js", "/api/dj", "/vendor/hls-1.7.5.min.js", "/reload.js",
-                         "/api/world/structure", "/api/world/assets/*"], "methods": ["GET"]}
+                         "/gate.js", "/api/status", "/api/world/structure", "/api/world/assets/*"], "methods": ["GET"]}

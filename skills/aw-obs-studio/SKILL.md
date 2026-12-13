@@ -154,7 +154,7 @@ GET only, exact paths). It is workspace state (DB `api_scopes`), not app code, s
 a new Office file or the DJ audio paths must be added to it. With `sound=1` the
 scope needs `/dj.js`, `/api/dj`, `/vendor/hls-1.7.5.min.js` (app `the-aw-office`),
 `/live.m3u8` and `/segment` (app `dj`), plus `/reload.js` for remote reload. The world-spec Office also needs `/layout.js`, `/worldsync.js`,
-`/worldrev.js`, `/world_and_rules.json`, `/catalogues/core.json`, `/models.js`, `/api/world/structure` and `/api/world/assets/*` (GLB models); all are in `ensure-scope`. **The scope is gate 1 only.** The Office (v0.63.0+) adds gate 2: the page key needs a role in The AW Office (Settings, The AW Office, access). A key with no role sees an empty scene: the page pill becomes `no-access`, `obs_verify` fails the page layer with its own error, Needs action shows one item, and the monitor reports it once and never restarts OBS (a restart cannot fix it). The relay forwards `Last-Event-ID` so an SSE reconnect resumes; it still drops cookies.
+`/worldrev.js`, `/world_and_rules.json`, `/catalogues/core.json`, `/models.js`, `/gate.js`, `/api/status`, `/api/world/structure` and `/api/world/assets/*` (GLB models); all are in `ensure-scope`. **The scope is gate 1 only.** The Office (v0.63.0+) adds gate 2: the page key needs a role in The AW Office (Settings, The AW Office, access). A key with no role sees an empty scene: the page pill becomes `no-access`, `obs_verify` fails the page layer with its own error, Needs action shows one item, and the monitor reports it once and never restarts OBS (a restart cannot fix it). The relay forwards `Last-Event-ID` so an SSE reconnect resumes; it still drops cookies.
 
     aw-workspace-cli obs-studio ensure-scope [name] [--dry-run]
 
