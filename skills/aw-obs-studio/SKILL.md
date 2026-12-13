@@ -99,7 +99,7 @@ GET only, exact paths). It is workspace state (DB `api_scopes`), not app code, s
 a new Office file or the DJ audio paths must be added to it. With `sound=1` the
 scope needs `/dj.js`, `/api/dj`, `/vendor/hls-1.7.5.min.js` (app `the-aw-office`),
 `/live.m3u8` and `/segment` (app `dj`), plus `/reload.js` for remote reload. The world-spec Office also needs `/layout.js`, `/worldsync.js`,
-`/worldrev.js`, `/world_and_rules.json` and `/catalogues/core.json`; all are in `ensure-scope`. `/api/world/structure` is deliberately NOT granted: Office denies scoped keys on it (404), so the page draws the bundled seed until Office adds a scoped-readable structure route.
+`/worldrev.js`, `/world_and_rules.json`, `/catalogues/core.json` and `/models.js`; all are in `ensure-scope`. `/api/world/structure` is deliberately NOT granted: Office denies scoped keys on it (404), so the page draws the bundled seed until Office adds a scoped-readable structure route.
 
     aw-workspace-cli obs-studio ensure-scope [name] [--dry-run]
 
@@ -144,7 +144,7 @@ recover this**, so check a screenshot after every first start.
   `silent`: no input level for 60 s. `setup_error` names the cause.
 - Silent but everything else green: `audio.blocked_paths` -> `ensure-scope`.
 - Page stuck on CONNECTING / empty scene with fps ~30: scope missing a path
-  (`upstream_bad`, `last_error`); `ensure-scope` or add the path.
+  (`upstream_bad`, `last_error`, and since this fix `page.blocked_paths` + `page.warning`, which name the path); run `ensure-scope`. Each new Office release can add a file (layout.js, then models.js): when the page sticks, compare the Office `STATIC` list in `the_aw_office_app/broadcast.py` with `REQUIRED` in `commands/obs_studio.py`.
 - `missing_on_host`: `obs_stream_reconcile`. `not_in_registry`: `obs_stream_add`.
 - `last_error` can stay set after a recovery: trust `state` and `obs_verify`.
 - A secret that needs human approval cannot be read unattended: gate off, or

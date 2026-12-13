@@ -346,11 +346,18 @@ def verify(s, sample_s=3.0):
                    "upstream_ok": page["upstream_ok"], "upstream_ok_total": page["upstream_ok_total"],
                    "upstream_bad": page["upstream_bad"],
                    "last_error": page["last_error"], "conn_state": conn,
-                   "covered": s.page_covered()}
+                   "covered": s.page_covered(),
+                   "blocked_paths": [x for x in (page.get("denied_paths") or []) if not _is_audio_path(x)]}
     if not upstream_ok:
         out["page"]["error"] = "page has no successful upstream request (%s)" % (page["last_error"] or "none seen")
     elif stuck:
         out["page"]["error"] = "page pill is %s, not live" % conn.upper()
+    if out["page"]["blocked_paths"]:
+        # a 403 on a page asset is a scope gap, not a broken page: name the paths and the fix
+        out["page"]["warning"] = ("the page key's scope blocks %s: run `aw-workspace-cli obs-studio "
+                                  "ensure-scope` (runbook add-a-stream)" % ", ".join(out["page"]["blocked_paths"][:4]))
+        if out["page"]["ok"] is False and "error" in out["page"]:
+            out["page"]["error"] += "; " + out["page"]["warning"]
     # A scope that 403s the page's audio paths (the DJ HLS playlist) leaves it mute with every
     # other layer green: name it as its own failing layer instead of silent audio.
     audio_on = s.cfg.get("audio", "off") == "page"

@@ -61,7 +61,7 @@ def test_bench_and_status_paths(monkeypatch):
 
 
 WORLD = ["/layout.js", "/worldsync.js", "/worldrev.js", "/world_and_rules.json",
-         "/catalogues/core.json"]
+         "/catalogues/core.json", "/models.js"]
 
 
 def test_merge_required_adds_a_separate_get_only_rule_and_is_idempotent():
