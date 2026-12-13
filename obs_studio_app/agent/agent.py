@@ -341,6 +341,8 @@ def key_check(s, nonce):
     return {"present": s.has_key(), "mac": s.key_mac(nonce)}
 
 
+NO_ACCESS_ERROR = ("the page key has no role in The AW Office, so the scene is empty: give the key a "
+                   "role in Settings, The AW Office, access (runbook add-a-stream)")
 AUDIO_PATH_MARKS = ("/apps/dj/", "/dj.js", "/api/dj", "/vendor/hls")
 
 
@@ -395,11 +397,13 @@ def verify(s, sample_s=3.0):
     # CONNECTING still renders ~30 fps of an empty scene. Needs real upstream traffic.
     conn = page["conn_state"]
     stuck = conn in ("connecting", "reconnecting", "unreachable", "unconfigured")
+    # the Office draws an empty scene (30 fps, HTTP 200) when the page key has no role there
+    no_access = conn == "no-access"
     # since this page load, not a sliding window: a page may load once and then only animate
     upstream_ok = page["upstream_ok_total"] > 0
     out["page"] = {"ok": bool(page["page_reports"] and "swiftshader" not in renderer.lower()
                               and (page["page_fps"] or 0) >= v["fps"] - 1
-                              and upstream_ok and not stuck),
+                              and upstream_ok and not stuck and not no_access),
                    "heartbeat_age_s": page["last_report_age_s"], "renderer": renderer,
                    "page_fps": page["page_fps"], "shell_ping_age_s": page["shell_ping_age_s"],
                    "upstream_ok": page["upstream_ok"], "upstream_ok_total": page["upstream_ok_total"],
@@ -408,7 +412,9 @@ def verify(s, sample_s=3.0):
                    "last_ok_age_s": page.get("last_ok_age_s"),
                    "covered": s.page_covered(),
                    "blocked_paths": [x for x in (page.get("denied_paths") or []) if not _is_audio_path(x)]}
-    if not upstream_ok:
+    if no_access:
+        out["page"]["error"] = NO_ACCESS_ERROR
+    elif not upstream_ok:
         out["page"]["error"] = "page has no successful upstream request (%s)" % (page["last_error"] or "none seen")
     elif stuck:
         out["page"]["error"] = "page pill is %s, not live" % conn.upper()
