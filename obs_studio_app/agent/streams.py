@@ -461,7 +461,7 @@ class Stream:
         force, self.reapply = self.reapply, False
         try:
             status = ws.request("GetStreamStatus")
-            if (not status.get("outputActive") and not force and self.applied == fp
+            if (not status.get("outputActive") and self.applied == fp
                     and time.time() - self.output_started_at < OUTPUT_SETTLE_S):
                 return True         # another caller just issued StartStream: it is still connecting
             if status.get("outputActive"):

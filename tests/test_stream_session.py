@@ -1109,3 +1109,15 @@ def test_start_output_does_not_restart_a_connecting_output(tmp_path, monkeypatch
     st.output_started_at -= streams.OUTPUT_SETTLE_S + 1     # still inactive after the settle: retry
     assert st.start_output()
     assert [c[0] for c in st.ws.calls].count("StartStream") == 2
+
+
+def test_repeated_explicit_starts_do_not_bypass_the_connecting_guard(tmp_path, monkeypatch):
+    # an explicit start sets reapply; an identical session must still not double-start
+    st = mk(tmp_path)
+    deliver(st)
+    st.ws = PendingWs()
+    monkeypatch.setattr(st, "alive", lambda: True)
+    for _ in range(2):
+        st.reapply = True
+        assert st.start_output()
+    assert [c[0] for c in st.ws.calls].count("StartStream") == 1
