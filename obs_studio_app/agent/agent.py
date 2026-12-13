@@ -354,8 +354,10 @@ def verify(s, sample_s=3.0):
         out["page"]["error"] = "page pill is %s, not live" % conn.upper()
     if out["page"]["blocked_paths"]:
         # a 403 on a page asset is a scope gap, not a broken page: name the paths and the fix
-        out["page"]["warning"] = ("the page key's scope blocks %s: run `aw-workspace-cli obs-studio "
-                                  "ensure-scope` (runbook add-a-stream)" % ", ".join(out["page"]["blocked_paths"][:4]))
+        out["page"]["warning"] = ("upstream returned 403 for %s. Check the scope attached to this "
+                                  "stream's page key and compare the denied paths with the Office "
+                                  "paths managed by `aw-workspace-cli obs-studio ensure-scope` "
+                                  "(runbook add-a-stream)" % ", ".join(out["page"]["blocked_paths"][:4]))
         if out["page"]["ok"] is False and "error" in out["page"]:
             out["page"]["error"] += "; " + out["page"]["warning"]
     # A scope that 403s the page's audio paths (the DJ HLS playlist) leaves it mute with every
