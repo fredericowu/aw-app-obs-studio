@@ -5,6 +5,11 @@ go live: nothing is sent to YouTube until `obs_start`, which is a separate go.
 Never put a key value in a command, a card, a log or a chat. Only secret **names**
 appear below.
 
+> From Settings: the OBS Studio panel does steps 1 to 3 below without a CLI (add a
+> stream, store its key in Secrets by name, Verify). The key is typed into the panel
+> but posted straight to the Secrets app. Going live (step 7) still needs the owner's go;
+> the panel's Start asks for a second, named click before it sends `takeover=true`.
+
 ## 0. Before you start
 
 - `obs_status`: host state is `running`-capable (not `host_offline`,

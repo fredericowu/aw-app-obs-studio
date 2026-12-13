@@ -5,10 +5,11 @@ import json
 
 from fastapi import Body, FastAPI, Response
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 
-from . import host, mcp_config, registry, remote_host, secrets_client, status
+from . import host, mcp_config, needs_action, registry, remote_host, secrets_client, status
 from .mcp import tools
+from .panel import PANEL_HTML
 
 
 def build_routes(ctx=None) -> FastAPI:
@@ -58,6 +59,11 @@ def build_routes(ctx=None) -> FastAPI:
         return await run_in_threadpool(
             _tool, "obs_stream_sync_secrets", {"stream": stream, "remote_host_id": remote_host_id})
 
+    @app.post("/streams/{stream}/reconcile")
+    async def post_reconcile(stream: str, remote_host_id: str = ""):
+        return await run_in_threadpool(
+            _tool, "obs_stream_reconcile", {"stream": stream, "remote_host_id": remote_host_id})
+
     @app.post("/streams/{stream}/bench")
     async def post_bench(stream: str, seconds: int = 120, with_streams: str = "",
                          remote_host_id: str = ""):
@@ -80,8 +86,75 @@ def build_routes(ctx=None) -> FastAPI:
 
     @app.get("/streams/{stream}/verify")
     async def get_verify(stream: str, remote_host_id: str = ""):
-        return await run_in_threadpool(
+        out = await run_in_threadpool(
             _tool, "obs_verify", {"stream": stream, "remote_host_id": remote_host_id})
+        if isinstance(out, dict) and out.get("ok") is True and isinstance(out.get("result"), dict):
+            out["needs_action"] = needs_action.from_verify(stream, out["result"])
+        return out
+
+    @app.patch("/streams/{stream}")
+    async def patch_stream(stream: str, changes: dict = Body(...)):
+        """Edit a stopped stream. The body is the tool's own arguments, so a key
+        VALUE is refused there; the browser sends secret NAMES only."""
+        return await run_in_threadpool(_tool, "obs_stream_update", {**changes, "stream": stream})
+
+    @app.post("/streams/{stream}/restart")
+    async def post_restart(stream: str, takeover: bool = False, rtmp_server: str = "",
+                           remote_host_id: str = ""):
+        return await run_in_threadpool(_tool, "obs_restart", {
+            "stream": stream, "takeover": takeover, "rtmp_server": rtmp_server,
+            "remote_host_id": remote_host_id})
+
+    @app.get("/streams/{stream}/screenshot.png")
+    async def get_screenshot_png(stream: str, remote_host_id: str = ""):
+        """The stream's current program output as an image, for the panel's own
+        <img>. The same tool the agents use; the file lands in .tmp/obs-studio."""
+        def _shot():
+            try:
+                data = json.loads(tools.HANDLERS["obs_screenshot"](
+                    {"stream": stream, "remote_host_id": remote_host_id}))
+                with open(data["path"], "rb") as fh:
+                    return Response(fh.read(), media_type="image/png",
+                                    headers={"Cache-Control": "no-store"})
+            except (remote_host.NotConfigured, remote_host.HostOffline, remote_host.HostNotFound,
+                    remote_host.HostCommandFailed, host.AgentError, registry.RegistryError,
+                    OSError, KeyError) as exc:
+                return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
+        return await run_in_threadpool(_shot)
+
+    @app.get("/hosts")
+    async def get_hosts():
+        def _hosts():
+            try:
+                return {"ok": True, "hosts": remote_host.list_hosts()}
+            except (remote_host.NotConfigured, RuntimeError) as exc:
+                return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
+        return await run_in_threadpool(_hosts)
+
+    @app.get("/panel", response_class=HTMLResponse)
+    async def get_panel() -> HTMLResponse:
+        return HTMLResponse(PANEL_HTML)
+
+    @app.get("/panel/state")
+    async def get_panel_state(remote_host_id: str = ""):
+        """One read for the whole panel: host, the registry's streams (secret
+        NAMES, never values) merged with what the Mac reports, and Needs action."""
+        def _state():
+            cfg = tools.current_config()
+            st = json.loads(tools.HANDLERS["obs_status"]({"remote_host_id": remote_host_id}))
+            shipped = host.shipped_agent_version()
+            reg = registry.Registry().list()
+            streams = {}
+            for sid, spec in sorted(reg.items()):
+                streams[sid] = {"spec": spec, **((st.get("streams") or {}).get(sid) or {})}
+            for sid, entry in (st.get("streams") or {}).items():
+                streams.setdefault(sid, entry)
+            return {"ok": True, "remote_host_id": st.get("remote_host_id") or cfg.get("remote_host_id", ""),
+                    "max_streams": cfg.get("max_streams"), "host_state": st.get("state"),
+                    "host_error": st.get("error"), "agent_version": st.get("agent_version"),
+                    "shipped_agent_version": shipped, "install_phase": st.get("phase"),
+                    "streams": streams, "needs_action": needs_action.from_status(st, shipped)}
+        return await run_in_threadpool(_state)
 
     @app.get("/bench")
     async def get_bench(remote_host_id: str = ""):

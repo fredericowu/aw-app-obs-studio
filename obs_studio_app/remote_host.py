@@ -197,3 +197,26 @@ def download(remote_path: str, local_path: str, timeout: float = 300.0,
         f.write(payload)
     os.replace(tmp, local_path)
     return len(payload)
+
+
+def list_hosts() -> list[dict]:
+    """The remote hosts linked to this workspace (id, name, online) for the
+    Settings host selector. Reads the collection route; no host is addressed."""
+    base, workspace, token, _host = _cfg("-")  # the host id is not used by this call
+    req = urllib.request.Request(
+        f"{base}/api/workspaces/{workspace}/remote-hosts",
+        headers={"Authorization": f"Bearer {token}"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = json.loads(resp.read().decode() or "{}")
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"listing remote hosts failed ({e.code}): {e.read().decode()[:200]}") from e
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise RuntimeError(f"listing remote hosts failed: {e}") from e
+    items = data.get("hosts") if isinstance(data, dict) else data
+    out = []
+    for h in items or []:
+        if isinstance(h, dict) and h.get("id"):
+            out.append({"id": h.get("id"), "name": h.get("friendly_name") or h.get("hostname") or "",
+                        "online": h.get("connected"), "os": h.get("os") or ""})
+    return out

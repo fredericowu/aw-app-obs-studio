@@ -1,0 +1,14 @@
+{
+  "layout": "stack",
+  "regions": [
+    {
+      "id": "obs",
+      "widgets": [
+        {
+          "type": "iframe",
+          "src": "/api/apps/obs-studio/panel"
+        }
+      ]
+    }
+  ]
+}

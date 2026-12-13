@@ -38,9 +38,11 @@
         "obs_stream_list",
         "obs_stream_add",
         "obs_stream_remove",
+        "obs_stream_update",
         "obs_stream_reconcile",
         "obs_stream_sync_secrets",
         "obs_start",
+        "obs_restart",
         "obs_stop",
         "obs_verify",
         "obs_bench",
@@ -52,6 +54,24 @@
         "id": "aw-obs-studio",
         "path": "skills/aw-obs-studio/SKILL.md",
         "description": "Run, check and troubleshoot GPU-rendered YouTube live streams from OBS Studio on the linked Mac (obs_* tools, one isolated OBS per stream, office and radio): verify layers, scoped keys and ensure-scope, page URL changes, known stalls. Read before obs_start: it can take over a live broadcast."
+      }
+    ],
+    "windows": [
+      {
+        "id": "obs-studio.main",
+        "title": "OBS Studio",
+        "icon": "radio",
+        "body": {
+          "type": "declarative",
+          "spec": "windows/settings.json"
+        }
+      }
+    ],
+    "settings_panels": [
+      {
+        "id": "obs-studio.settings",
+        "window": "obs-studio.main",
+        "schema_form": "advanced"
       }
     ]
   },
