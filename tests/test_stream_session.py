@@ -6,6 +6,7 @@ import os
 import pathlib
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 
@@ -1074,3 +1075,49 @@ def test_verify_lists_current_page_401s_apart_from_audio_paths(host_agent, tmp_p
     st.stats.record_upstream(401, "x", "/api/apps/dj/live.m3u8")
     out = agent.verify(st, sample_s=0)
     assert out["page"]["rejected_paths"] == ["/layout.js"]
+
+
+class PendingWs(OutputWs):
+    """OBS accepts StartStream but reports the output inactive while it connects."""
+    def request(self, kind, data=None):
+        r = super().request(kind, data)
+        if kind == "StartStream":
+            self.active = False
+            time.sleep(0.2)
+        return r
+
+
+def test_concurrent_start_output_issues_one_start_stream(tmp_path, monkeypatch):
+    # relaunch path and watchdog both start the output right after a relaunch
+    st = mk(tmp_path)
+    deliver(st)
+    st.ws = PendingWs()
+    monkeypatch.setattr(st, "alive", lambda: True)
+    ts = [threading.Thread(target=st.start_output) for _ in range(2)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert [c[0] for c in st.ws.calls].count("StartStream") == 1
+
+
+def test_start_output_does_not_restart_a_connecting_output(tmp_path, monkeypatch):
+    st = mk(tmp_path)
+    deliver(st)
+    st.ws = PendingWs()
+    monkeypatch.setattr(st, "alive", lambda: True)
+    assert st.start_output() and st.start_output()
+    assert [c[0] for c in st.ws.calls].count("StartStream") == 1
+    st.output_started_at -= streams.OUTPUT_SETTLE_S + 1     # still inactive after the settle: retry
+    assert st.start_output()
+    assert [c[0] for c in st.ws.calls].count("StartStream") == 2
+
+
+def test_repeated_explicit_starts_do_not_bypass_the_connecting_guard(tmp_path, monkeypatch):
+    # an explicit start sets reapply; an identical session must still not double-start
+    st = mk(tmp_path)
+    deliver(st)
+    st.ws = PendingWs()
+    monkeypatch.setattr(st, "alive", lambda: True)
+    for _ in range(2):
+        st.reapply = True
+        assert st.start_output()
+    assert [c[0] for c in st.ws.calls].count("StartStream") == 1

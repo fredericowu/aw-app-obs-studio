@@ -33,6 +33,7 @@ LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1", "[::1]")
 STATE_RECENT_S = 30.0       # how long after a watchdog action a stream reads "retrying"
 OBS_OBSERVATION_STALE_S = 20.0
 COVER_AFTER_S = 45.0
+OUTPUT_SETTLE_S = 15.0      # a StartStream this recent is still connecting: do not issue another
 
 
 def valid_id(stream_id):
@@ -143,6 +144,8 @@ class Stream:
         self.watch_busy = threading.Lock()
         self.baseline = None        # GetStats at output start, for skipped-frame deltas
         self.applied = None         # fingerprint of the server+key OBS's output was started with
+        self.output_lock = threading.Lock()   # one start_output at a time (relaunch path vs watchdog)
+        self.output_started_at = 0.0
         self.reapply = False        # an explicit start asked for the session to be re-applied
 
     # ----------------------------------------------------------- paths/secrets
@@ -445,6 +448,10 @@ class Stream:
         OBS refuses new service settings while the output runs, so a changed
         session (a rotated key) stops the output first and only then applies
         it: the output never claims settings it was not started with."""
+        with self.output_lock:
+            return self._start_output()
+
+    def _start_output(self):
         ws = self.ws_or_none()
         sess = self.read_session()
         if ws is None or sess is None:
@@ -453,7 +460,11 @@ class Stream:
         fp = hashlib.sha256(("%s\n%s" % (server, sess["key"])).encode()).hexdigest()
         force, self.reapply = self.reapply, False
         try:
-            if ws.request("GetStreamStatus").get("outputActive"):
+            status = ws.request("GetStreamStatus")
+            if (not status.get("outputActive") and self.applied == fp
+                    and time.time() - self.output_started_at < OUTPUT_SETTLE_S):
+                return True         # another caller just issued StartStream: it is still connecting
+            if status.get("outputActive"):
                 if self.applied == fp or (self.applied is None and not force):
                     self.applied = fp       # an adopted OBS: trust what it was started with
                     return True
@@ -465,6 +476,7 @@ class Stream:
                     time.sleep(0.5)
             self.apply_service(ws, server)
             ws.request("StartStream")
+            self.output_started_at = time.time()
             self.applied = fp
             self.baseline = ws.request("GetStats")
             return True
