@@ -510,6 +510,16 @@ def test_verify_fails_when_the_page_has_no_successful_upstream_even_at_full_fps(
     assert "gestures.js" in out["page"]["error"]
 
 
+def test_verify_names_a_blocked_page_asset_and_the_ensure_scope_fix(host_agent, tmp_path, monkeypatch):
+    st = _healthy_stream(host_agent, tmp_path, monkeypatch)
+    st.stats.record_report(29.5, GPU, 0, "connecting")
+    st.stats.record_upstream(200)
+    st.stats.record_upstream(403, "upstream 403 GET /api/apps/the-aw-office/models.js", "/api/apps/the-aw-office/models.js")
+    out = agent.verify(st, sample_s=0)
+    assert out["page"]["ok"] is False and out["page"]["blocked_paths"] == ["/api/apps/the-aw-office/models.js"]
+    assert "ensure-scope" in out["page"]["warning"] and "models.js" in out["page"]["error"]
+
+
 def test_verify_flags_a_scope_that_blocks_the_dj_audio_paths(host_agent, tmp_path, monkeypatch):
     """audio=page with the scope 403ing the DJ playlist: a failing audio layer naming the path, not silence."""
     st = _healthy_stream(host_agent, tmp_path, monkeypatch)

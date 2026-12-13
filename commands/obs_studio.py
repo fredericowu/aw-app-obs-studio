@@ -84,7 +84,7 @@ def _call(method: str, path: str, timeout: int = 28, body: dict | None = None) -
 REQUIRED = {"dj": ["/live.m3u8", "/segment"],
             "the-aw-office": ["/dj.js", "/api/dj", "/vendor/hls-1.7.5.min.js", "/reload.js",
                              "/layout.js", "/worldsync.js", "/worldrev.js", "/world_and_rules.json",
-                             "/catalogues/core.json"]}
+                             "/catalogues/core.json", "/models.js"]}
 
 
 def _core_call(method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
