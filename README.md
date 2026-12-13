@@ -74,9 +74,10 @@ Per-stream states: `stopped`, `starting`, `running`, `sending`, `covered`, `retr
 
 `obs_studio_app/monitor.py`: a pure `decide()` (fake-clock tests) and a runner registered
 through `ctx.watchdog` in `plugin.activate` (interval from config). State lives in
-`.aw-workspace/data/obs-studio/monitor.json`. The Mac agent (v4) owns restarts: a
+`.aw-workspace/data/obs-studio/monitor.json`. The Mac agent (v5) owns restarts: a
 persisted restart ledger, `POST /streams/<id>/recover`, and the `auto_restart` /
 `restart_cap_per_hour` policy it applies to its own watchdog and supervisor too.
+A stream with `monitor=false` (per-row checkbox, `obs_stream_update`) is skipped by the monitor and by the agent's restart gate.
 `obs_monitor_status` is the read-only view. See the skill for the full rules.
 
 ## Watchdog

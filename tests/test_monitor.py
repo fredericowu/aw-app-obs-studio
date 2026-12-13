@@ -324,3 +324,136 @@ def test_no_access_is_reported_once_and_never_restarted():
     assert kinds(a1) == ["alert"] and "role in The AW Office" in a1[0]["text"]
     state, a2 = step(f, state, T0 + 120)
     assert a2 == []
+
+
+# ------------------------------------------- PR #15 review threads (scope / v3 / host key / refusal)
+def test_a_historical_403_does_not_mask_a_later_websocket_stall():
+    v = bad()
+    v["websocket"] = {"ok": False, "error": "bytes flat"}
+    v["page"]["last_error"] = "upstream 403 GET /live.m3u8"    # stale text: the relay keeps it after traffic recovers
+    assert monitor.assess(v, {}, 120)["kind"] == "restartable"
+
+
+def test_a_current_page_asset_403_is_unrestartable_even_when_last_error_was_overwritten():
+    v = bad("cover")
+    v["page"].update(blocked_paths=["/layout.js"], last_error="upstream 500 GET /api/x")
+    got = monitor.assess(v, {}, 120)
+    assert got["kind"] == "unrestartable" and "/layout.js" in got["reason"]
+    v["page"].update(blocked_paths=[], rejected_paths=["/api/world"])
+    assert monitor.assess(v, {}, 120)["code"] == "scope"
+
+
+def test_a_real_v3_snapshot_is_alerted_as_out_of_date_not_read_as_a_deliberate_stop(runner):
+    """v3 agents report ``streaming`` and no ``intended``: through the real gather path."""
+    runner["host_streams"]["office"] = {"state": "sending", "streaming": True}
+    status_fn = status.obs_status
+    status.obs_status = lambda cfg, host_override=None: {
+        "state": "sending", "agent_version": 3, "agent_streams": {k: dict(v, slot=0) for k, v in runner["host_streams"].items()}}
+    try:
+        state = monitor.run_once({"remote_host_id": "h1"}, now=T0, sleep=lambda s: None)
+    finally:
+        status.obs_status = status_fn
+    assert any("agent out of date" in a and "office" in a for a in runner["alerts"])
+    assert state["streams"]["office"]["intent"] is True and runner["recover"] == []
+
+
+def test_switching_the_mac_re_pushes_the_restart_policy(runner):
+    monitor.run_once({"remote_host_id": "mac-a", "auto_restart": False}, now=T0, sleep=lambda s: None)
+    monitor.run_once({"remote_host_id": "mac-a", "auto_restart": False}, now=T0 + 120, sleep=lambda s: None)
+    assert runner["settings"] == [(False, 3)]
+    monitor.run_once({"remote_host_id": "mac-b", "auto_restart": False}, now=T0 + 240, sleep=lambda s: None)
+    assert runner["settings"] == [(False, 3), (False, 3)]       # same version, other Mac: pushed again
+
+
+def test_a_stop_during_the_recover_sends_no_restart_notice_at_all(runner, monkeypatch):
+    def stopped(sid, o=None):
+        raise host.AgentError("stream office is not intended to run: not recovering it")
+    monkeypatch.setattr(host, "stream_recover", stopped)
+    state = monitor.run_once({"remote_host_id": "h1"}, now=T0, sleep=lambda s: None)
+    assert runner["alerts"] == [] and state["streams"]["office"].get("episode") is None
+
+
+def test_a_refused_recover_sends_the_failure_but_not_the_restarting_notice(runner, monkeypatch):
+    def refuse(sid, o=None):
+        raise host.AgentError("not restarting stream office: restart cap reached (3 in the last hour)")
+    monkeypatch.setattr(host, "stream_recover", refuse)
+    monitor.run_once({"remote_host_id": "h1"}, now=T0, sleep=lambda s: None)
+    assert len(runner["alerts"]) == 1 and "refused or failed" in runner["alerts"][0]
+    assert not any("restarting it" in a for a in runner["alerts"])
+
+
+def test_an_accepted_recover_still_sends_the_restarting_notice(runner):
+    monitor.run_once({"remote_host_id": "h1"}, now=T0, sleep=lambda s: None)
+    assert runner["recover"] == ["office"] and "restarting it" in runner["alerts"][0]
+
+
+# ------------------------------------------------------- per-stream monitor opt-out
+def test_decide_ignores_a_stream_with_monitor_off_however_broken_it_is():
+    f = facts(bad(), monitor=False)
+    state, actions = step(f)
+    assert actions == [] and state["streams"]["office"] == {"last_checked": T0, "monitor": False}
+    state, actions = step(facts(bad("process"), monitor=False), state, T0 + 120)
+    assert actions == []
+
+
+def test_monitor_defaults_on_when_the_facts_do_not_say():
+    assert "recover" in kinds(step(facts(bad()))[1])
+    assert "recover" in kinds(step(facts(bad(), monitor=True))[1])
+
+
+def test_run_once_never_verifies_alerts_or_recovers_a_monitor_off_stream_but_still_watches_the_rest(runner, monkeypatch):
+    registry.Registry().update("office", {"monitor": False})
+    verified = []
+    monkeypatch.setattr(host, "stream_verify", lambda sid, o=None: verified.append(sid) or runner["verdicts"][sid])
+    runner["verdicts"]["radio"] = bad("process")                 # radio breaks, office is broken too but opted out
+    state = monitor.run_once({"remote_host_id": "h1"}, now=T0, sleep=lambda s: None)
+    assert "office" not in verified and set(verified) == {"radio"}
+    assert runner["recover"] == ["radio"] and all("office" not in a for a in runner["alerts"])
+    assert state["streams"]["office"]["monitor"] is False
+
+
+def test_the_registry_defaults_monitor_on_and_takes_it_live(tmp_path):
+    reg = registry.Registry(str(tmp_path))
+    assert reg.add({"id": "office", "page_url": "https://h.test/o"}, 2)["monitor"] is True
+    old, new = reg.update("office", {"monitor": False})
+    assert old["monitor"] is True and new["monitor"] is False and reg.get("office")["monitor"] is False
+    assert reg.update("office", {"monitor": None})[1]["monitor"] is True      # cleared: back to the default
+    with pytest.raises(registry.RegistryError, match="monitor must be true or false"):
+        reg.update("office", {"monitor": "false"})                            # a string must not read as "on"
+
+
+def test_obs_stream_update_pushes_monitor_to_the_mac_and_rolls_back_a_refusal(runner, monkeypatch):
+    calls = []
+
+    def fake(path, body=None, o=None, method=None):
+        calls.append((method, path, body))
+        return {"agent_version": 5} if path == "/state" else {"stream": {}}
+    monkeypatch.setattr(host, "agent_call", fake)
+    tools.set_config_resolver(lambda: {"remote_host_id": "h1"})
+    out = json.loads(tools.HANDLERS["obs_stream_update"]({"stream": "office", "monitor": False}))
+    assert out["stream"]["monitor"] is False
+    assert [c for c in calls if c[0] == "PUT"][-1][2]["monitor"] is False
+
+
+def test_an_agent_older_than_v5_gets_no_stream_mutation_for_monitor_false(runner, monkeypatch):
+    calls = []
+
+    def v4(path, body=None, o=None, method=None):
+        calls.append((method, path))
+        return {"agent_version": 4}
+    monkeypatch.setattr(host, "agent_call", v4)
+    tools.set_config_resolver(lambda: {"remote_host_id": "h1"})
+    with pytest.raises(host.AgentOutOfDate, match="monitor=false"):
+        tools.HANDLERS["obs_stream_update"]({"stream": "radio", "monitor": False, "page_url": "https://h.test/r2"})
+    assert not [c for c in calls if c[0] == "PUT"]                                # nothing created or changed on the Mac
+    assert registry.Registry().get("radio")["monitor"] is True and registry.Registry().get("radio")["page_url"] == "https://h.test/r"
+    monkeypatch.setattr(tools, "_config_resolver", lambda: {"remote_host_id": "h1", "max_streams": 3})
+    with pytest.raises(host.AgentOutOfDate):
+        tools.HANDLERS["obs_stream_add"]({"id": "third", "page_url": "https://h.test/t", "monitor": False})
+    assert not [c for c in calls if c[0] == "PUT"] and "third" not in registry.Registry().list()
+
+
+def test_status_shows_the_monitor_flag_per_stream():
+    reg = {"office": {"slot": 0, "monitor": False}, "radio": {"slot": 1}}
+    out = status.with_streams({"state": "sending", "agent_streams": {"office": {"state": "sending"}, "radio": {"state": "sending"}}}, reg)
+    assert out["streams"]["office"]["monitor"] is False and out["streams"]["radio"]["monitor"] is True

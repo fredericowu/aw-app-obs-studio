@@ -55,7 +55,7 @@ verify, bench, screenshot, ensure-scope).
 | `obs_stream_list` | Registered streams with slot, ports, state. |
 | `obs_stream_add` | `id`, `page_url`, optional `page_key_secret`, `stream_key_secret`, `rtmp_server`, `youtube_broadcast_id`, `audio` (`off`/`page`), `autostart`, `width/height/fps/bitrate_kbps`. Names only. |
 | `obs_stream_remove` | `stream`. Refuses while its OBS runs. Deletes the stream dir on the Mac. |
-| `obs_stream_update` | `stream` plus any of `page_url`, `audio`, `autostart`, `rtmp_server`, secret names, `youtube_broadcast_id`, video. `id` and `slot` never change. Refused while the stream runs (the Mac refuses; the registry rolls back). A key value is refused: names only. |
+| `obs_stream_update` | `stream` plus any of `page_url`, `audio`, `autostart`, `monitor`, `rtmp_server`, secret names, `youtube_broadcast_id`, video. `id` and `slot` never change. Refused while the stream runs (the Mac refuses; the registry rolls back), except `monitor`, which changes live. A key value is refused: names only. |
 | `obs_stream_reconcile` | `stream`. Re-create from the stored spec after `missing_on_host`; no-op on a running stream when nothing changed. |
 | `obs_stream_sync_secrets` | `stream`. Re-deliver the page key from the vault. |
 | `obs_start` | `stream`, `takeover`, optional `rtmp_server`. Returns at once; poll `obs_status` until `sending` (about 25 s). |
@@ -88,6 +88,8 @@ reconcile, re-sync secrets) and plain text where there is no button.
 - **Health monitor** controls (interval, auto-restart, cap) are live; see below.
 
 ## Health monitor
+
+**Per-stream opt-out:** `monitor=false` on a stream (registry field, `obs_stream_update`, per-row checkbox in Settings; default true) means the monitor never verifies, alerts or recovers it AND the Mac agent (v5+) refuses every automatic OBS restart of it (watchdog, supervisor relaunch, `/recover`). An agent older than v5 cannot honor it: the update is refused with "agent out of date" and rolled back. Global `auto_restart=false` still stops all streams.
 
 One recurring check (every `monitor_interval_s`, default 120; leader-leased in the app
 process) over every registered stream; a stream added later is picked up on the next

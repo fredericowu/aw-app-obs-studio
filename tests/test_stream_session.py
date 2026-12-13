@@ -1064,3 +1064,13 @@ def test_a_bench_cannot_be_reserved_for_a_streaming_stream(host_agent, tmp_path)
     with pytest.raises(ValueError, match="streaming"):
         agent.reserve_bench(["office"], 10)
     assert (agent.HOST["bench"] or {}).get("state") != "running"
+
+
+def test_verify_lists_current_page_401s_apart_from_audio_paths(host_agent, tmp_path, monkeypatch):
+    st = _healthy_stream(host_agent, tmp_path, monkeypatch)
+    st.stats.record_report(29.5, GPU, 0, "live")
+    st.stats.record_upstream(200)
+    st.stats.record_upstream(401, "x", "/layout.js")
+    st.stats.record_upstream(401, "x", "/api/apps/dj/live.m3u8")
+    out = agent.verify(st, sample_s=0)
+    assert out["page"]["rejected_paths"] == ["/layout.js"]

@@ -228,3 +228,103 @@ def test_a_second_recover_is_refused_while_the_first_worker_is_queued(ha, tmp_pa
     with pytest.raises(ValueError, match="already being recovered"):
         agent.recover_stream(a)
     assert len(queued) == 1 and a.restart_stamps().__len__() == 1
+
+
+# ----------------------------------------------- per-stream monitor opt-out on the Mac
+def test_monitor_off_blocks_every_automatic_restart_of_that_stream_only(ha, tmp_path, monkeypatch):
+    a, b = stream(tmp_path, "office", 0), stream(tmp_path, "radio", 1)
+    a.cfg["monitor"] = False
+    agent.act(a, [watchdog.RESTART_OBS], NOW)                        # watchdog
+    assert a.kills == [] and a.block_reason == "monitor is off for this stream" and a.restart_stamps() == []
+    with pytest.raises(ValueError, match="monitor is off"):          # the monitor's /recover
+        agent.recover_stream(a)
+    d = stream(tmp_path, "gone", 2, alive=False)
+    d.pid, d.cfg["monitor"] = 55, False
+    launched = []
+    monkeypatch.setattr(agent, "bring_up_and_stream", lambda s: launched.append(s.id))
+    agent.supervise_once(NOW)                                        # supervisor relaunch of a dead OBS
+    assert launched == [] and d.hold
+    agent.act(b, [watchdog.RESTART_OBS], NOW)                        # radio keeps the normal policy
+    assert b.kills == ["radio"] and ledger.count(b.restart_stamps(), NOW + 1) == 1
+
+
+def test_monitor_turned_off_and_on_again_takes_effect_on_a_running_stream_without_a_stop(ha, tmp_path):
+    st = stream(tmp_path, "office", 0)
+    body = {"id": "office", "page_url": "https://h.test/o", "audio": "page", "slot": 0}
+    st.cfg = agent.validate_cfg(body)
+    del st.cfg["monitor"]                                            # a stream.json written by a v4 agent
+    assert agent.add_stream(body) is st and st.cfg.get("monitor", True) is True     # no-op, not "is running"
+    assert agent.add_stream({**body, "monitor": False}) is st and st.cfg["monitor"] is False
+    assert json.load(open(os.path.join(st.dir, "stream.json")))["monitor"] is False   # persisted: survives an agent restart
+    assert not agent.auto_restart_gate(st, NOW)[0]
+    assert agent.add_stream({**body, "monitor": True}) is st and agent.auto_restart_gate(st, NOW)[0]
+    with pytest.raises(ValueError, match="is running"):              # any other change still needs a stop
+        agent.add_stream({**body, "monitor": True, "audio": "off"})
+
+
+def test_validate_cfg_defaults_monitor_on_and_refuses_a_non_boolean():
+    base = {"id": "office", "page_url": "https://h.test/o", "slot": 0}
+    assert agent.validate_cfg(base)["monitor"] is True
+    assert agent.validate_cfg({**base, "monitor": False})["monitor"] is False
+    with pytest.raises(ValueError, match="monitor must be true or false"):
+        agent.validate_cfg({**base, "monitor": "false"})
+
+
+def test_the_snapshot_reports_the_monitor_flag(ha, tmp_path):
+    st = stream(tmp_path, "office", 0)
+    assert st.snapshot()["monitor"] is True
+    st.cfg["monitor"] = False
+    assert st.snapshot()["monitor"] is False
+
+
+# --------------------------------------------- review 1 of PR #17: toggling monitor live
+def _dead_with_pid(ha, tmp_path, monkeypatch):
+    a = stream(tmp_path, "office", 0, alive=False)
+    a.pid = 55
+    a.cfg = agent.validate_cfg({"id": "office", "page_url": "https://h.test/o", "slot": 0})
+    launched = []
+    monkeypatch.setattr(agent, "bring_up_and_stream", lambda s: launched.append(s.id))
+    monkeypatch.setattr(agent.threading, "Thread", lambda target, args=(), daemon=True: type(
+        "T", (), {"start": lambda self: target(*args)})())
+    return a, launched
+
+
+def test_disabling_monitor_during_restart_backoff_cancels_the_pending_relaunch(ha, tmp_path, monkeypatch):
+    a, launched = _dead_with_pid(ha, tmp_path, monkeypatch)
+    agent.supervise_once(NOW)                         # the death is counted and a relaunch authorised (2 s backoff)
+    assert launched == [] and not a.hold
+    body = {k: v for k, v in a.cfg.items()}
+    agent.add_stream({**body, "monitor": False})
+    agent.supervise_once(NOW + 3)
+    assert launched == []
+
+
+def test_reenabling_monitor_clears_only_the_hold_the_opt_out_caused(ha, tmp_path, monkeypatch):
+    a, launched = _dead_with_pid(ha, tmp_path, monkeypatch)
+    a.cfg["monitor"] = False
+    agent.supervise_once(NOW)                         # dies with monitor off: refused and held
+    assert a.hold and a.block_reason == agent.MONITOR_OFF
+    body = {k: v for k, v in a.cfg.items()}
+    agent.add_stream({**body, "monitor": True})
+    assert not a.hold and a.block_reason == ""
+    agent.supervise_once(NOW + 5)
+    assert launched == ["office"]
+    other = stream(tmp_path, "radio", 1, alive=False)
+    other.cfg = agent.validate_cfg({"id": "radio", "page_url": "https://h.test/r", "slot": 1, "monitor": False})
+    other.hold, other.block_reason = True, "restart cap reached (3 in the last hour)"   # unrelated hold
+    agent.add_stream({**other.cfg, "monitor": True})
+    assert other.hold and "cap" in other.block_reason
+
+
+def test_a_failed_monitor_save_changes_nothing_live_and_a_retry_still_persists(ha, tmp_path, monkeypatch):
+    st = stream(tmp_path, "office", 0)
+    st.cfg = agent.validate_cfg({"id": "office", "page_url": "https://h.test/o", "slot": 0})
+    body = dict(st.cfg)
+    real = agent.save_stream
+    monkeypatch.setattr(agent, "save_stream", lambda cfg: (_ for _ in ()).throw(OSError("disk full")))
+    with pytest.raises(OSError):
+        agent.add_stream({**body, "monitor": False})
+    assert st.cfg["monitor"] is True and agent.auto_restart_gate(st, NOW)[0]
+    monkeypatch.setattr(agent, "save_stream", real)
+    agent.add_stream({**body, "monitor": False})
+    assert json.load(open(os.path.join(st.dir, "stream.json")))["monitor"] is False

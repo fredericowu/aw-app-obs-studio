@@ -256,6 +256,17 @@ function streamCard(sid, s) {
     const ep = mon.episode;
     c.appendChild(el('div', 'msg ' + (ep.failed ? 'bad' : ''), 'Monitor: ' + (ep.failed ? 'gave up after ' + ep.attempts + ' restart(s). ' : 'restarted ' + ep.attempts + ' time(s) so far. ') + (ep.reason || '')));
   } else if (mon && mon.intent === false) c.appendChild(el('div', 'msg mut', 'Monitor: not watching (stopped on purpose).'));
+  const monOn = spec.monitor !== false;
+  const monRow = el('div', 'row'); const monBox = el('input'); monBox.type = 'checkbox'; monBox.checked = monOn; monBox.dataset.k = sid + ':monitor';
+  const monLab = el('label'); monLab.appendChild(monBox); monLab.appendChild(document.createTextNode(' Monitor and auto-restart this stream')); monRow.appendChild(monLab);
+  monBox.onchange = async () => {
+    monBox.disabled = true;
+    const r = await call('PATCH', API + '/streams/' + encodeURIComponent(sid), {monitor: monBox.checked});
+    notes[sid] = {t: r.ok ? 'Monitor ' + (monBox.checked ? 'on' : 'off') + ' for ' + sid + '.' : 'FAILED: ' + errText(r.data, r.status, 'save'), k: r.ok ? 'ok' : 'bad'};
+    refresh();
+  };
+  c.appendChild(monRow);
+  if (!monOn) c.appendChild(el('div', 'msg mut', 'Monitor off: never checked, alerted or restarted automatically (also not by the Mac watchdog).'));
   const grid = el('div', 'grid');
   const [w1, url] = field(sid, 'page_url', 'Page URL', spec.page_url);
   const [w2, yt] = field(sid, 'youtube_broadcast_id', 'YouTube broadcast id', spec.youtube_broadcast_id);
