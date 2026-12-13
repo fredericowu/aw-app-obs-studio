@@ -203,15 +203,6 @@ def _obs_restart(args: dict) -> str:
     return json.dumps({**started, "restarted": True}, indent=2)
 
 
-_UPDATE_LOCKS: dict[str, threading.Lock] = {}
-_UPDATE_LOCKS_GUARD = threading.Lock()
-
-
-def _update_lock(sid: str) -> threading.Lock:
-    with _UPDATE_LOCKS_GUARD:
-        return _UPDATE_LOCKS.setdefault(sid, threading.Lock())
-
-
 _update_locks: dict = {}
 _update_locks_guard = threading.Lock()
 
