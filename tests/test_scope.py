@@ -7,7 +7,8 @@ WORLD = ["/layout.js", "/worldsync.js", "/worldrev.js", "/world_and_rules.json",
          "/catalogues/core.json", "/models.js",
          "/gate.js", "/api/status", "/api/world/structure", "/api/world/assets/*",
          "/gestures.js", "/api/stream", "/cid.js", "/tidy.js", "/ambient.js",
-         "/worldboot.js", "/waitroom.js", "/worldclock.js", "/ops.js"]
+         "/worldboot.js", "/waitroom.js", "/worldclock.js",
+         "/vendor/GLTFLoader.js", "/vendor/BufferGeometryUtils.js", "/ops.js"]
 
 
 def test_merge_required_adds_a_separate_get_only_rule_and_is_idempotent():
@@ -89,7 +90,7 @@ def test_ensure_scope_dry_run_adds_the_structure_and_assets_paths_to_a_stale_rul
 
 # Modules the Office page imports but this key deliberately does not load: each is behind
 # `.catch(() => {})` or `!BROADCAST` in app.js and needs routes the view-only key is denied.
-OPTIONAL = {"input.js", "others.js", "player.js", "presence.js", "rigs.js", "vendor/GLTFLoader.js"}
+OPTIONAL = {"input.js", "others.js", "player.js", "presence.js", "rigs.js"}
 
 
 def test_the_ops_feed_is_never_granted_but_its_module_is():
@@ -103,7 +104,7 @@ def test_the_scope_covers_the_pinned_office_module_graph():
     # against the real checkout is test_scope_covers_the_office_import_graph below.
     pinned = {"app.js", "ambient.js", "characters.js", "cid.js", "dj.js", "editor.js", "gate.js", "gestures.js",
               "inspect.js", "layout.js", "live.js", "models.js", "ops.js", "reload.js", "tidy.js",
-              "vendor/three.module.js", "waitroom.js", "wardrobe.js", "worldboot.js", "worldclock.js",
+              "vendor/three.module.js", "vendor/GLTFLoader.js", "vendor/BufferGeometryUtils.js", "waitroom.js", "wardrobe.js", "worldboot.js", "worldclock.js",
               "worldrev.js", "worldsync.js"}
     assert _ungranted(pinned) == []
 

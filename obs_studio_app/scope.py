@@ -45,6 +45,7 @@ REQUIRED = {"dj": ["/live.m3u8", "/segment"],
                               "/gate.js", "/api/status", "/api/world/structure", "/api/world/assets/*",
                               "/gestures.js", "/api/stream", "/cid.js", "/tidy.js", "/ambient.js",
                               "/worldboot.js", "/waitroom.js", "/worldclock.js",
+                              "/vendor/GLTFLoader.js", "/vendor/BufferGeometryUtils.js",
                               # code only: /api/ops is full access by design (office-platform-ops-v1), so the
                               # Platform Ops boards draw "Not available for this view" on this key. Never add it.
                               "/ops.js"]}
