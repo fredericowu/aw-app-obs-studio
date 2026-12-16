@@ -42,7 +42,12 @@ REQUIRED = {"dj": ["/live.m3u8", "/segment"],
             "the-aw-office": ["/dj.js", "/api/dj", "/vendor/hls-1.7.5.min.js", "/reload.js",
                              "/layout.js", "/worldsync.js", "/worldrev.js", "/world_and_rules.json",
                              "/catalogues/core.json", "/models.js",
-                              "/gate.js", "/api/status", "/api/world/structure", "/api/world/assets/*"]}
+                              "/gate.js", "/api/status", "/api/world/structure", "/api/world/assets/*",
+                              "/gestures.js", "/api/stream", "/cid.js", "/tidy.js", "/ambient.js",
+                              "/worldboot.js", "/waitroom.js", "/worldclock.js",
+                              # code only: /api/ops is full access by design (office-platform-ops-v1), so the
+                              # Platform Ops boards draw "Not available for this view" on this key. Never add it.
+                              "/ops.js"]}
 
 
 def _core_call(method: str, path: str, body: dict | None = None) -> tuple[int, dict]:

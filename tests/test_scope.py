@@ -5,7 +5,9 @@ from obs_studio_app import scope
 
 WORLD = ["/layout.js", "/worldsync.js", "/worldrev.js", "/world_and_rules.json",
          "/catalogues/core.json", "/models.js",
-         "/gate.js", "/api/status", "/api/world/structure", "/api/world/assets/*"]
+         "/gate.js", "/api/status", "/api/world/structure", "/api/world/assets/*",
+         "/gestures.js", "/api/stream", "/cid.js", "/tidy.js", "/ambient.js",
+         "/worldboot.js", "/waitroom.js", "/worldclock.js", "/ops.js"]
 
 
 def test_merge_required_adds_a_separate_get_only_rule_and_is_idempotent():
@@ -83,3 +85,80 @@ def test_ensure_scope_dry_run_adds_the_structure_and_assets_paths_to_a_stale_rul
     assert changed and merged[:2] == stale        # additive: nothing existing edited
     assert merged[2] == {"app": "the-aw-office", "paths": ["/dj.js", "/api/dj", "/vendor/hls-1.7.5.min.js", "/reload.js",
                          "/gate.js", "/api/status", "/api/world/structure", "/api/world/assets/*"], "methods": ["GET"]}
+
+
+# Modules the Office page imports but this key deliberately does not load: each is behind
+# `.catch(() => {})` or `!BROADCAST` in app.js and needs routes the view-only key is denied.
+OPTIONAL = {"input.js", "others.js", "player.js", "presence.js", "rigs.js", "vendor/GLTFLoader.js"}
+
+
+def test_the_ops_feed_is_never_granted_but_its_module_is():
+    paths = scope.REQUIRED["the-aw-office"]
+    assert "/ops.js" in paths
+    assert not any(p.startswith("/api/ops") for p in paths)
+
+
+def test_the_scope_covers_the_pinned_office_module_graph():
+    # Snapshot of the Office v0.84 graph from app.js (static + required dynamic imports). The live check
+    # against the real checkout is test_scope_covers_the_office_import_graph below.
+    pinned = {"app.js", "ambient.js", "characters.js", "cid.js", "dj.js", "editor.js", "gate.js", "gestures.js",
+              "inspect.js", "layout.js", "live.js", "models.js", "ops.js", "reload.js", "tidy.js",
+              "vendor/three.module.js", "waitroom.js", "wardrobe.js", "worldboot.js", "worldclock.js",
+              "worldrev.js", "worldsync.js"}
+    assert _ungranted(pinned) == []
+
+
+def _ungranted(modules):
+    granted = set(scope.REQUIRED["the-aw-office"]) | BASE
+    return sorted(m for m in modules if "/" + m not in granted)
+
+
+# Granted by the base rule of office-live-read (not by REQUIRED): the entry page and its first-party files.
+BASE = {"/app.js", "/live.js", "/inspect.js", "/characters.js", "/editor.js", "/wardrobe.js",
+        "/vendor/three.module.js", "/style.css", "/index.html", "/"}
+
+
+def _office_frontend():
+    import os
+    import pathlib
+    here = pathlib.Path(__file__).resolve().parents[1]
+    for cand in (os.environ.get("AW_OFFICE_FRONTEND"), here.parent / "aw-app-the-aw-office" / "frontend",
+                 here.parents[2] / "aw-app-the-aw-office" / "frontend"):
+        if cand and pathlib.Path(cand, "app.js").is_file():
+            return pathlib.Path(cand)
+    return None
+
+
+def _office_graph(root):
+    import posixpath
+    import re
+    static = re.compile(r"""(?:^|\n)\s*(?:import|export)\b[^'"`;]*?\bfrom\s*['"](\./[^'"]+)['"]|(?:^|\n)\s*import\s*['"](\./[^'"]+)['"]""")
+    dynamic = re.compile(r"""\bimport\(\s*['"](\./[^'"]+)['"]\s*\)""")
+    seen, todo = set(), ["app.js"]
+    while todo:
+        name = todo.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        src = (root / name).read_text()
+        deps = [m.group(1) or m.group(2) for m in static.finditer(src)] + dynamic.findall(src)
+        todo += [d for d in (posixpath.normpath(posixpath.join(posixpath.dirname(name), x)) for x in deps)
+                 if d not in OPTIONAL]
+    return seen
+
+
+def test_scope_covers_the_office_import_graph():
+    """Fails when a release adds a module the Office page imports that this scope does not grant (the 403
+    that left the streamer on CONNECTING). Needs the sibling Office checkout (or AW_OFFICE_FRONTEND): the
+    Office repo is private, so CI has no copy and skips; the pinned test above is what CI enforces."""
+    root = _office_frontend()
+    if root is None:
+        pytest.skip("Office frontend checkout not available")
+    assert _ungranted(_office_graph(root)) == []
+
+
+def test_the_graph_walk_flags_an_ungranted_module(tmp_path):
+    (tmp_path / "app.js").write_text("import { x } from './brandnew.js';\nimport('./input.js');\n")
+    (tmp_path / "brandnew.js").write_text("export const x = 1;\n")
+    (tmp_path / "input.js").write_text("export const y = 1;\n")
+    assert _ungranted(_office_graph(tmp_path)) == ["brandnew.js"]
