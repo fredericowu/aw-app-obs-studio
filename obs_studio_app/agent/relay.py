@@ -58,7 +58,10 @@ class Stats:
         self.page_errors = 0
         self.conn_state = ""       # the page's own connection pill, "" when it has none
         self.upstream = []         # (ts, status)
-        self.denied = []           # (ts, path, status) of upstream 401/403
+        self.denied = []           # (ts, path, status) of page upstream 401/403
+        self.audio_up = []         # (ts, status) of audio upstream answers (never the page layer)
+        self.audio_denied = []     # (ts, path, status) of audio upstream 401/403
+        self.audio_error = ""
         self.last_ok = 0.0
         self.ok_total = 0          # successful upstream requests since the page was (re)loaded
         self.last_error = ""
@@ -67,6 +70,7 @@ class Stats:
     def reset(self):
         with self.lock:
             self.reports, self.upstream, self.denied = [], [], []
+            self.audio_up, self.audio_denied, self.audio_error = [], [], ""
             self.renderer, self.page_errors, self.last_ok, self.last_error = "", 0, 0.0, ""
             self.conn_state = ""
             self.ok_total = 0
@@ -98,6 +102,19 @@ class Stats:
             else:
                 self.last_error = error or ("upstream %s" % status)
 
+    def record_audio(self, status, error="", path=""):
+        """An answer from the audio upstream. Kept apart from ``record_upstream``: a
+        failing radio must not mark the page layer failed (or hide a failing page)."""
+        with self.lock:
+            now = time.time()
+            self.audio_up.append((now, status))
+            self.audio_up = [u for u in self.audio_up if now - u[0] < 120]
+            if status in (401, 403):
+                self.audio_denied.append((now, str(path)[:80], status))
+            self.audio_denied = [d for d in self.audio_denied if now - d[0] < 120][-50:]
+            if not 200 <= status < 400:
+                self.audio_error = error or ("audio upstream %s" % status)
+
     def snapshot(self, window=60.0):
         with self.lock:
             now = time.time()
@@ -116,6 +133,11 @@ class Stats:
                 "upstream_bad": sum(1 for s in ups if not 200 <= s < 400),
                 "denied_paths": sorted({p for t, p, c in self.denied if now - t <= 120.0 and p and c == 403}),
                 "rejected_paths": sorted({p for t, p, c in self.denied if now - t <= 120.0 and p and c == 401}),
+                "audio_upstream_ok": sum(1 for t, c in self.audio_up if now - t <= window and 200 <= c < 400),
+                "audio_upstream_bad": sum(1 for t, c in self.audio_up if now - t <= window and not 200 <= c < 400),
+                "audio_denied_paths": sorted({p for t, p, c in self.audio_denied if now - t <= 120.0 and p and c == 403}),
+                "audio_rejected_paths": sorted({p for t, p, c in self.audio_denied if now - t <= 120.0 and p and c == 401}),
+                "audio_last_error": self.audio_error,
                 "last_ok_age_s": round(now - self.last_ok, 1) if self.last_ok else None,
                 "last_error": self.last_error,
                 "shell_ping_age_s": round(now - self.last_ping, 1) if self.last_ping else None,
@@ -132,7 +154,18 @@ def inject_probe(html):
     return tag + html
 
 
-def make_relay(stats, upstream_base, read_key, port):
+AUDIO_PREFIX = "/api/apps/dj/"
+
+
+def is_audio_path(raw_path):
+    """True for a request path under the DJ prefix. Dot segments are decided by the caller."""
+    return raw_path.split("?")[0].startswith(AUDIO_PREFIX)
+
+
+def make_relay(stats, upstream_base, read_key, port, audio_base="", read_audio_key=None):
+    """``audio_base`` (with ``read_audio_key``) is the optional second upstream: only a GET
+    under /api/apps/dj/ goes there, with the audio key. Each key goes to its own upstream
+    only. Without ``audio_base`` every path goes to ``upstream_base`` as before."""
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -147,6 +180,19 @@ def make_relay(stats, upstream_base, read_key, port):
             self.end_headers()
             self.wfile.write(body)
 
+        def _audio_gate(self, method):
+            """None when the request is not an audio-upstream one; else True once it is
+            answered here (405/400) and False to go on proxying to the audio upstream."""
+            if not audio_base or not is_audio_path(self.path):
+                return None
+            if method != "GET":
+                self._send(405, b"method not allowed on the audio path")
+                return True
+            if any(seg == ".." for seg in self.path.split("?")[0].replace("%2e", ".").replace("%2E", ".").split("/")):
+                self._send(400, b"bad path")
+                return True
+            return False
+
         def do_POST(self):
             length = int(self.headers.get("Content-Length") or 0)
             body = self.rfile.read(length) if length else b""
@@ -157,12 +203,26 @@ def make_relay(stats, upstream_base, read_key, port):
                 except (ValueError, TypeError):
                     pass
                 return self._send(204)
+            if self._audio_gate("POST") is True:
+                return
             self._proxy("POST", body)
+
+        def _other_method(self):
+            """Methods the relay never proxies: 405 under the audio prefix when that
+            upstream is configured, else the stock 501 as before."""
+            if self._audio_gate("OTHER") is True:
+                return
+            self.send_error(501, "Unsupported method (%r)" % self.command)
+
+        do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = _other_method
 
         def do_GET(self):
             if self.path == "/__aw/probe.js":
                 return self._send(200, PROBE_JS.encode(), "application/javascript")
-            self._proxy("GET", None)
+            gate = self._audio_gate("GET")
+            if gate is True:
+                return
+            self._proxy("GET", None, audio=gate is False)
 
         def _stream(self, resp):
             """Forward an event stream line by line; drop the upstream when the
@@ -190,7 +250,33 @@ def make_relay(stats, upstream_base, read_key, port):
             finally:
                 resp.close()
 
-        def _proxy(self, method, body):
+        def _proxy_audio(self):
+            """GET under /api/apps/dj/ to the audio upstream with the audio key only."""
+            key = read_audio_key() if read_audio_key else ""
+            if not key:
+                stats.record_audio(0, "no audio key on the host", self.path.split("?")[0][:80])
+                return self._send(503, b"audio key missing")
+            req = urllib.request.Request(audio_base + self.path, method="GET")
+            req.add_header("X-Api-Key", key)
+            req.add_header("Accept-Encoding", "identity")
+            for h in ("Accept", "User-Agent"):
+                if self.headers.get(h):
+                    req.add_header(h, self.headers[h])
+            route = self.path.split("?")[0][:80]
+            try:
+                resp = urllib.request.urlopen(req, timeout=30)
+                status, headers, data = resp.status, resp.headers, resp.read()
+            except urllib.error.HTTPError as e:
+                status, headers, data = e.code, e.headers, e.read()
+            except (urllib.error.URLError, OSError) as e:
+                stats.record_audio(0, "audio upstream unreachable: %s" % e, route)
+                return self._send(502, b"audio upstream unreachable")
+            stats.record_audio(status, "audio upstream %s GET %s" % (status, route) if status >= 400 else "", route)
+            self._send(status, data, headers.get("Content-Type", "application/octet-stream"))
+
+        def _proxy(self, method, body, audio=False):
+            if audio:
+                return self._proxy_audio()
             key = read_key()
             if not key:
                 stats.record_upstream(0, "no office key on the host")

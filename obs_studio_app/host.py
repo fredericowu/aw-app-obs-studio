@@ -122,19 +122,24 @@ def agent_call(path: str, body: dict | None = None, host_override: str | None = 
 
 
 MONITOR_MIN_AGENT = 5   # first agent whose restart gate reads a stream's ``monitor``
+AUDIO_UPSTREAM_MIN_AGENT = 6   # first agent whose relay routes /api/apps/dj/* to ``audio_upstream``
 
 
 def stream_put(spec: dict, max_streams: int, host_override: str | None = None) -> dict:
     """Create or update a stream on the Mac. The spec holds no secret."""
     agent_call("/settings", {"max_streams": int(max_streams)}, host_override)
     sid = registry.require_id(spec.get("id"))
-    if spec.get("monitor") is False:
-        # an agent older than v5 drops the unknown ``monitor`` key and would keep restarting a
-        # stream the owner opted out: ask BEFORE the PUT, which would create the stream there
+    need = [(MONITOR_MIN_AGENT, "monitor=false")] if spec.get("monitor") is False else []
+    if spec.get("audio_upstream"):
+        need.append((AUDIO_UPSTREAM_MIN_AGENT, "audio_upstream"))
+    if need:
+        # an older agent drops an unknown key (``monitor``, ``audio_upstream``) and would run the
+        # stream without it: ask BEFORE the PUT, which would create the stream there
         ver = agent_call("/state", None, host_override).get("agent_version")
-        if not isinstance(ver, int) or ver < MONITOR_MIN_AGENT:
-            raise AgentOutOfDate("agent out of date: it cannot honor monitor=false for this stream; "
-                                 "Install / Update OBS in Settings")
+        for minimum, what in need:
+            if not isinstance(ver, int) or ver < minimum:
+                raise AgentOutOfDate(f"agent out of date: it cannot honor {what} for this stream; "
+                                     "Install / Update OBS in Settings")
     return agent_call(f"/streams/{sid}", spec, host_override, method="PUT")
 
 
@@ -176,14 +181,18 @@ def host_streams(host_override: str | None = None) -> dict:
     return agent_call("/streams", None, host_override).get("streams", {})
 
 
-def sync_page_key(stream_id: str, value: str, host_override: str | None = None) -> dict:
-    """Deliver a stream's page key to its 0600 file on the Mac. The value only
-    ever travels through fs/upload, never an exec command string."""
+def sync_page_key(stream_id: str, value: str, host_override: str | None = None,
+                  filename: str = "page.key") -> dict:
+    """Deliver a stream's page key (or, with ``filename="audio.key"``, its audio key)
+    to its 0600 file on the Mac. The value only ever travels through fs/upload, never
+    an exec command string."""
     sid = registry.require_id(stream_id)
+    if filename not in ("page.key", "audio.key"):
+        raise AgentError("unknown key file")
     if not value or len(value) > 512 or any(c.isspace() for c in value):
         raise AgentError("key looks malformed")
     home = _exec("echo $HOME", host_override, 15).strip()
-    dest = f"{home}/.aw-obs-studio/streams/{sid}/secrets/page.key"
+    dest = f"{home}/.aw-obs-studio/streams/{sid}/secrets/{filename}"
     fd, path = tempfile.mkstemp(suffix=".key")
     try:
         os.write(fd, value.encode())

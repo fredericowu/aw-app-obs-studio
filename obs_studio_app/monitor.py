@@ -72,7 +72,7 @@ def assess(verify: dict | None, sstate: dict, interval: float) -> dict:
     scope = [p for key in ("rejected_paths", "blocked_paths") for src in (audio, page) for p in (src.get(key) or [])]
     if scope:
         return {"kind": "unrestartable", "code": "scope",
-                "reason": "the page key is refused (401/403) on " + ", ".join(list(dict.fromkeys(scope))[:4])
+                "reason": "the page or audio key is refused (401/403) on " + ", ".join(list(dict.fromkeys(scope))[:4])
                           + ": a restart cannot fix it; use Ensure scope or Re-sync secrets in Settings"}
     if not proc.get("ok"):
         return {"kind": "restartable", "code": "process", "reason": "OBS is not running"}

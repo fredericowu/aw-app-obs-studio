@@ -69,6 +69,21 @@ supervision for that stream **before** terminating its OBS by pid: a pid kill wh
 the stream still wants to stream makes the watchdog relaunch OBS, and restarting the
 container streamer then puts both encoders on one key.
 
+## Updating the Mac agent (v6, audio upstream): does it restart running streams?
+
+Read from the code, NOT exercised on the Mac (nothing was installed for this change):
+
+- `obs_install` re-uploads the agent files and runs `launchctl bootout` then `bootstrap` for the agent.
+  SIGTERM makes the agent exit without touching OBS (`agent.py` `_term`: "an agent restart must not drop a
+  stream"), OBS runs in its own session, and the new agent adopts it by pid file and resumes the output
+  from `desired.json` (`adopt`, `resume_if_streaming`). `install.sh` skips the OBS copy when the pinned
+  version is already installed. So the YouTube output is expected to keep sending.
+- The shell and relay listeners live inside the agent process, so they are down for the seconds between
+  bootout and bootstrap and come back with fresh stats. The page loaded in OBS loses its relay requests
+  for that gap (the shell cover can show), and the new relay only applies on a stream stop and start
+  (a stream's `audio_upstream` is bound when the stream starts).
+- Before updating the agent on a live broadcast, do it in a quiet moment and run `obs_verify` after.
+
 ## Known limits to say out loud
 
 - `sending` means bytes are going out, not that YouTube shows it live.

@@ -20,6 +20,7 @@ aw-workspace-cli obs-studio streams list
 aw-workspace-cli obs-studio streams add <stream> --page-url URL [--page-key-secret NAME]
                                         [--stream-key-secret NAME] [--rtmp-server URL]
                                         [--audio off|page]
+                                        [--audio-upstream URL --audio-key-secret NAME]
 aw-workspace-cli obs-studio streams rm <stream>
 aw-workspace-cli obs-studio streams sync-secrets <stream>
 aw-workspace-cli obs-studio bench <stream> [--with a,b] [--seconds N]
@@ -165,6 +166,7 @@ def _streams(rest: list[str]) -> int:
         spec = {"id": stream, "page_url": page_url}
         for flag, key in (("--page-key-secret", "page_key_secret"),
                           ("--stream-key-secret", "stream_key_secret"), ("--audio", "audio"),
+                          ("--audio-upstream", "audio_upstream"), ("--audio-key-secret", "audio_key_secret"),
                           ("--rtmp-server", "rtmp_server")):
             if _flag(rest, flag):
                 spec[key] = _flag(rest, flag)

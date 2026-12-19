@@ -53,7 +53,7 @@ verify, bench, screenshot, ensure-scope).
 | `obs_status` | Host state plus one entry per stream. `stream` optional. Never healthy by default. |
 | `obs_install` | Install/upgrade the host agent and pinned OBS (detached; poll `obs_status`). Never touches `streams/`. |
 | `obs_stream_list` | Registered streams with slot, ports, state. |
-| `obs_stream_add` | `id`, `page_url`, optional `page_key_secret`, `stream_key_secret`, `rtmp_server`, `youtube_broadcast_id`, `audio` (`off`/`page`), `autostart`, `width/height/fps/bitrate_kbps`. Names only. |
+| `obs_stream_add` | `id`, `page_url`, optional `page_key_secret`, `stream_key_secret`, `rtmp_server`, `youtube_broadcast_id`, `audio` (`off`/`page`), `audio_upstream` + `audio_key_secret` (together), `autostart`, `width/height/fps/bitrate_kbps`. Names only. |
 | `obs_stream_remove` | `stream`. Refuses while its OBS runs. Deletes the stream dir on the Mac. |
 | `obs_stream_update` | `stream` plus any of `page_url`, `audio`, `autostart`, `monitor`, `rtmp_server`, secret names, `youtube_broadcast_id`, video. `id` and `slot` never change. Refused while the stream runs (the Mac refuses; the registry rolls back), except `monitor`, which changes live. A key value is refused: names only. |
 | `obs_stream_reconcile` | `stream`. Re-create from the stored spec after `missing_on_host`; no-op on a running stream when nothing changed. |
@@ -148,6 +148,15 @@ the app cannot see whether YouTube shows the broadcast live.
 **Fps alone proves nothing.** It only shows the canvas repaints. Always look at a
 viewed `obs_screenshot` (live data, characters, LIVE pill, not a CONNECTING or
 empty scene) before calling a stream healthy.
+
+## Audio upstream (second relay upstream, agent v6+)
+
+Optional stream fields `audio_upstream` (https base URL, no path/query/credentials) and `audio_key_secret`
+(vault secret NAME), set together. The relay sends only `GET /api/apps/dj/*` to that host with the audio key
+(`secrets/audio.key`, synced by `obs_stream_sync_secrets`); everything else goes to the `page_url` host with
+the page key. The two keys never cross. Other methods under the prefix get 405. A missing audio key is a 503
+on audio paths only. `obs_verify` `audio` names the audio key on a 401/403 (`audio_key_rejected_paths`,
+`audio_key_blocked_paths`) or a missing key. See `docs/runbooks/add-a-stream.md`.
 
 ## Scoped keys and ensure-scope
 
