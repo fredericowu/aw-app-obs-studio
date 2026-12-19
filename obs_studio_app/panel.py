@@ -398,20 +398,27 @@ $('m-save').onclick = async () => {
   const m = $('m-msg');
   const cfg = {monitor_interval_s: parseInt($('m-int').value, 10), auto_restart: $('m-auto').checked, restart_cap_per_hour: parseInt($('m-cap').value, 10)};
   if (!(cfg.monitor_interval_s >= 30) || !(cfg.restart_cap_per_hour >= 0)) { msg(m, 'Interval must be at least 30 s and the cap 0 or more.', 'bad'); return; }
-  // Restricting (auto-restart off, or a lower cap) reaches the Mac FIRST and is saved only if it took:
-  // a saved-but-undelivered restriction would read as protection that is not there. Relaxing saves
-  // first, so a failed save never leaves the Mac more permissive than the saved setting.
-  const apply = () => call('POST', API + '/monitor/apply', {auto_restart: cfg.auto_restart, restart_cap_per_hour: cfg.restart_cap_per_hour});
+  // Only the RESTRICTIVE part of a change reaches the Mac before the save, and it is saved only if the
+  // Mac echoes it back: a saved-but-undelivered restriction would read as protection that is not there.
+  // The relaxing part is applied after a successful save, so a failed save never leaves the Mac more
+  // permissive than the saved setting (a mixed change, auto-restart on with a lower cap, stays safe).
   const was = monitor || {};
-  const restrict = (was.auto_restart && !cfg.auto_restart) || cfg.restart_cap_per_hour < (was.restart_cap_per_hour == null ? 99 : was.restart_cap_per_hour);
+  const apply = (p) => call('POST', API + '/monitor/apply', p);
+  const echoed = (a, p) => a.ok && a.data && a.data.agent && a.data.agent.auto_restart === p.auto_restart && a.data.agent.restart_cap_per_hour === p.restart_cap_per_hour;
+  const wasOn = was.auto_restart === undefined || was.auto_restart === null ? true : !!was.auto_restart;
+  const wasCap = was.restart_cap_per_hour == null ? cfg.restart_cap_per_hour : was.restart_cap_per_hour;
+  const first = {auto_restart: wasOn && cfg.auto_restart, restart_cap_per_hour: Math.min(wasCap, cfg.restart_cap_per_hour)};
+  const restricts = (wasOn && !cfg.auto_restart) || cfg.restart_cap_per_hour < wasCap;
   let r, note = 'Saved, and the Mac confirms it.';
-  if (restrict) {
-    const a = await apply();
-    if (!a.ok) { m.dataset.hold = '1'; msg(m, 'NOT saved: the Mac could not be told (' + errText(a.data, a.status, 'apply') + '). Nothing changed.', 'bad'); setTimeout(() => { delete m.dataset.hold; }, 8000); return; }
-    r = await call('POST', '/api/apps/obs-studio/config', {config: cfg});
-  } else {
-    r = await call('POST', '/api/apps/obs-studio/config', {config: cfg});
-    if (r.ok) { const a = await apply(); if (!a.ok) note = 'Saved here, but the Mac could not be told yet (' + errText(a.data, a.status, 'apply') + '); the monitor retries at its next check.'; }
+  if (restricts) {
+    const a = await apply(first);
+    if (!echoed(a, first)) { m.dataset.hold = '1'; msg(m, 'NOT saved: the Mac did not confirm the restriction (' + (a.ok ? 'its reply did not match' : errText(a.data, a.status, 'apply')) + '). Nothing changed.', 'bad'); setTimeout(() => { delete m.dataset.hold; }, 8000); return; }
+  }
+  r = await call('POST', '/api/apps/obs-studio/config', {config: cfg});
+  if (r.ok && (first.auto_restart !== cfg.auto_restart || first.restart_cap_per_hour !== cfg.restart_cap_per_hour || !restricts)) {
+    const full = {auto_restart: cfg.auto_restart, restart_cap_per_hour: cfg.restart_cap_per_hour};
+    const a = await apply(full);
+    if (!echoed(a, full)) note = 'Saved here, but the Mac did not confirm it yet (' + (a.ok ? 'its reply did not match' : errText(a.data, a.status, 'apply')) + '); the monitor retries at its next check.';
   }
   m.dataset.hold = '1'; msg(m, r.ok ? note : 'FAILED to save: ' + errText(r.data, r.status, 'save monitor settings'), r.ok ? (note.startsWith('Saved, and') ? 'ok' : 'bad') : 'bad');
   setTimeout(() => { delete m.dataset.hold; }, 8000); refresh();
