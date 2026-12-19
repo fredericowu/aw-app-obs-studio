@@ -119,7 +119,7 @@ def place_veto_hold(s, why):
 
 
 def clear_hold(s):
-    s.hold, s.veto_hold, s.block_reason = False, False, ""
+    s.hold, s.veto_hold, s.block_reason, s.auto_launch = False, False, "", False
 
 
 def apply_policy_change(s):
@@ -299,6 +299,12 @@ def bring_up(s):
     with s.bring_lock:
         try:
             with BRINGUP:
+                # An automatic launch may have waited here behind another stream's bring-up:
+                # recheck the veto now that it is this one's turn (an explicit Start is exempt).
+                if s.auto_launch and veto_reason(s):
+                    note_block(s, veto_reason(s))
+                    log("stream %s: automatic launch aborted by a veto" % s.id)
+                    return
                 if not s.alive() and running_count() >= settings()["max_streams"]:
                     raise RuntimeError("max_streams (%d) reached" % settings()["max_streams"])
                 s.start_obs()
@@ -408,7 +414,10 @@ def recover_stream(s):
 
 
 def _recover_run(s):
+    s.auto_launch = True
     try:
+        if veto_reason(s):          # a veto arrived between the request and this worker
+            return
         s.stop_obs()
         s.live = None
         s.wd.note_restart(time.time())
@@ -422,14 +431,25 @@ def _recover_run(s):
     except Exception as e:  # noqa: BLE001
         s.set_error("recover failed: %s" % e)
     finally:
+        s.auto_launch = False
         s.hold = False
         s.recovering = False
+        why = veto_reason(s)
+        if why and not s.alive():   # do not leave a dead, vetoed stream for the pid-0 launch path
+            place_veto_hold(s, why)
 
 
 def bring_up_and_stream(s):
-    bring_up(s)
-    if s.streaming and s.alive() and s.ws is not None:
-        s.start_output()
+    try:
+        bring_up(s)
+        if s.auto_launch and veto_reason(s):
+            if not s.alive():
+                place_veto_hold(s, veto_reason(s))
+            return
+        if s.streaming and s.alive() and s.ws is not None:
+            s.start_output()
+    finally:
+        s.auto_launch = False
 
 
 def key_check(s, nonce):
@@ -908,6 +928,7 @@ def supervise_once(now):
                             s.wd.note_restart(now)
                             s.hold = True     # cap: not relaunched until an explicit Start/recover
                 if s.wd.may_restart(now) and not s.hold:
+                    s.auto_launch = True
                     threading.Thread(target=bring_up_and_stream, args=(s,), daemon=True).start()
         if want and s.alive() and s.bound and not s.bring_lock.locked():
             threading.Thread(target=watch_stream, args=(s,), daemon=True).start()
