@@ -19,7 +19,7 @@ SECRET_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,80}$")
 MAX_SLOTS = 8
 VIDEO_KEYS = ("width", "height", "fps", "bitrate_kbps")
 EDITABLE = ("page_url", "audio", "autostart", "monitor", "rtmp_server", "page_key_secret", "stream_key_secret",
-            "youtube_broadcast_id") + VIDEO_KEYS
+            "youtube_broadcast_id", "audio_upstream", "audio_key_secret") + VIDEO_KEYS
 
 
 class RegistryError(ValueError):
@@ -40,6 +40,24 @@ def require_id(stream_id) -> str:
     if not valid_id(stream_id):
         raise RegistryError("stream must be an id matching ^[a-z][a-z0-9-]{1,23}$")
     return stream_id
+
+
+AUDIO_LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+
+def valid_audio_upstream(value) -> bool:
+    """An https base URL with no path, query, fragment or credentials. Plain http is
+    accepted for a loopback host only (a bench with a fake upstream)."""
+    try:
+        parts = urlsplit(str(value))
+        host = parts.hostname
+    except ValueError:
+        return False
+    if not host or parts.username or parts.password or parts.query or parts.fragment:
+        return False
+    if parts.path not in ("", "/"):
+        return False
+    return parts.scheme == "https" or (parts.scheme == "http" and host in AUDIO_LOCAL_HOSTS)
 
 
 def _clean(spec: dict) -> dict:
@@ -67,6 +85,17 @@ def _clean(spec: dict) -> dict:
             if key.endswith("_secret") and not SECRET_NAME_RE.match(str(value)):
                 raise RegistryError(f"{key} must be a vault secret NAME, not a value")
             entry[key] = str(value)
+    up, name = spec.get("audio_upstream"), spec.get("audio_key_secret")
+    if bool(up) != bool(name):
+        raise RegistryError("audio_upstream and audio_key_secret are set together or not at all")
+    if up:
+        if not valid_audio_upstream(up):
+            raise RegistryError("audio_upstream must be an https base URL with no path, query or credentials")
+        entry["audio_upstream"] = str(up).rstrip("/")
+    if name:
+        if not SECRET_NAME_RE.match(str(name)):
+            raise RegistryError("audio_key_secret must be a vault secret NAME, not a value")
+        entry["audio_key_secret"] = str(name)
     for key in VIDEO_KEYS:
         value = spec.get(key)
         if value is not None:

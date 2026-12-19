@@ -63,16 +63,31 @@ def from_verify(stream: str, verify: dict) -> list[dict]:
     page key whose scope blocks the page's audio paths."""
     items: list[dict] = []
     audio = verify.get("audio") or {}
-    if audio.get("rejected_paths"):
+    a_rej = audio.get("audio_key_rejected_paths") or []
+    a_blk = audio.get("audio_key_blocked_paths") or []
+    page_rej = [x for x in (audio.get("rejected_paths") or []) if x not in a_rej]
+    page_blk = [x for x in (audio.get("blocked_paths") or []) if x not in a_blk]
+    if page_rej:
         items.append(_item(f"rejected-{stream}", stream,
                            f"'{stream}': the page key was rejected (401) on "
-                           + ", ".join(audio["rejected_paths"][:4]) + ".", "sync-secrets", "Re-sync secrets"))
-    if audio.get("blocked_paths"):
+                           + ", ".join(page_rej[:4]) + ".", "sync-secrets", "Re-sync secrets"))
+    if page_blk:
         items.append(_item(f"scope-{stream}", stream,
-                           f"'{stream}': the page key's scope blocks " + ", ".join(audio["blocked_paths"][:4])
+                           f"'{stream}': the page key's scope blocks " + ", ".join(page_blk[:4])
                            + ".", "ensure-scope", "Ensure scope"))
+    if a_rej:
+        items.append(_item(f"audio-rejected-{stream}", stream,
+                           f"'{stream}': the audio key was rejected (401) on " + ", ".join(a_rej[:4]) + ".",
+                           "sync-secrets", "Re-sync secrets"))
+    if a_blk:
+        items.append(_item(f"audio-scope-{stream}", stream,
+                           f"'{stream}': the audio key's scope blocks " + ", ".join(a_blk[:4]) + ".",
+                           "ensure-scope", "Ensure scope"))
+    if audio.get("audio_upstream") and audio.get("audio_key_present") is False:
+        items.append(_item(f"audio-key-{stream}", stream,
+                           f"'{stream}' has no audio key on the Mac.", "sync-secrets", "Re-sync secrets"))
     page = verify.get("page") or {}
-    if page.get("blocked_paths") and not audio.get("blocked_paths"):
+    if page.get("blocked_paths") and not page_blk:
         items.append(_item(f"scope-{stream}", stream,
                            f"'{stream}': the page key's scope blocks " + ", ".join(page["blocked_paths"][:4])
                            + " (the page got a 403). Ensure the scope covers what the page loads.",

@@ -100,6 +100,30 @@ keeps every other rule; `--dry-run` shows whether it would change anything):
 when `audio` is `page` and the relay saw a 401/403 on any path in the last 120 s,
 so a lost scope shows up as a failing layer naming the path, not as silence.
 
+### Page on the Office service host: DJ audio upstream (agent v6+)
+
+The Office service host does not serve `/api/apps/dj/*`, but the page asks for its radio there
+(`/api/apps/dj/live.m3u8`). Give the stream a second upstream and the relay sends only
+`GET /api/apps/dj/*` to it, with its own key; every other path still goes to the host of
+`page_url` with the page key:
+
+    aw-workspace-cli obs-studio streams add radio --page-url https://office.example/?source=live&sound=1 \
+      --page-key-secret aw_office_viewer_key \
+      --audio-upstream https://api.example --audio-key-secret aw_office_live_key
+
+- `audio_upstream` is an https base URL with no path, query or credentials; `audio_key_secret` is a
+  vault secret NAME. Set both or neither. (Plain http is accepted for a loopback host only, for a bench.)
+- The page key is never sent to the audio upstream and the audio key is never sent to the page upstream.
+  Any method but GET under `/api/apps/dj/` is answered 405 by the relay and never forwarded.
+- `obs_stream_sync_secrets` delivers the audio key as `secrets/audio.key` (0600, read per request, so a
+  rotation needs no restart). A missing audio key answers 503 on the audio paths only; the page layer is
+  not marked failed.
+- `obs_verify` names the audio key (not the page key) when the audio upstream answers 401 or 403, or when
+  the key is not on the Mac. `ensure-scope` is unchanged and only edits the page key's scope; the audio key
+  needs its own DJ read scope (`GET /api/apps/dj/live.m3u8`, `/api/apps/dj/segment`).
+- Changing either field needs the stream stopped, and an agent older than v6 refuses the update
+  (Install / Update OBS in Settings first).
+
 ### What survives what (sound=1 on the office stream)
 
 | Piece | Lives in | Survives |

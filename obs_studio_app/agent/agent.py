@@ -25,7 +25,7 @@ import ledger
 import streams as streams_mod  # noqa: E402
 import watchdog  # noqa: E402
 
-AGENT_VERSION = 5
+AGENT_VERSION = 6
 ROOT = os.path.expanduser("~/.aw-obs-studio")
 OBS_APP = os.path.join(ROOT, "OBS.app")
 OBS_BIN = os.path.join(OBS_APP, "Contents", "MacOS", "OBS")
@@ -117,6 +117,11 @@ def validate_cfg(body, existing=None):
     if not isinstance(monitor, bool):
         raise ValueError("monitor must be true or false")
     cfg["monitor"] = monitor
+    up = body.get("audio_upstream")
+    if up:
+        if not streams_mod.valid_audio_upstream(up):
+            raise ValueError("audio_upstream must be an https base URL with no path, query or credentials")
+        cfg["audio_upstream"] = str(up).rstrip("/")
     for k in ("width", "height", "fps", "bitrate_kbps"):
         v = body.get(k)
         if v is not None:
@@ -459,10 +464,27 @@ def verify(s, sample_s=3.0):
     # only the audio paths: other 403s (e.g. /reload.js) show in page.upstream_bad, not here
     blocked = [x for x in (page.get("denied_paths") or []) if _is_audio_path(x)] if audio_on else []
     rejected = list(page.get("rejected_paths") or []) if audio_on else []  # any 401: the key itself
+    # the second upstream (DJ audio) has its own key: its refusals are named as the audio key's
+    a_base = s.audio_base()
+    a_blocked = list(page.get("audio_denied_paths") or []) if audio_on and a_base else []
+    a_rejected = list(page.get("audio_rejected_paths") or []) if audio_on and a_base else []
+    a_missing = bool(audio_on and a_base and not s.has_audio_key())
     out["audio"] = {"mode": s.cfg.get("audio", "off"), "silent": s.wd.silent,
-                    "blocked_paths": blocked, "rejected_paths": rejected,
-                    "ok": bool(not s.wd.silent and not blocked and not rejected)}
-    if rejected:
+                    "blocked_paths": blocked + a_blocked, "rejected_paths": rejected + a_rejected,
+                    "audio_upstream": a_base, "audio_key_present": s.has_audio_key() if a_base else None,
+                    "audio_key_blocked_paths": a_blocked, "audio_key_rejected_paths": a_rejected,
+                    "ok": bool(not s.wd.silent and not blocked and not rejected
+                               and not a_blocked and not a_rejected and not a_missing)}
+    if a_missing:
+        out["audio"]["error"] = ("the audio key is not on the Mac: re-sync it (obs_stream_sync_secrets) "
+                                 "after setting audio_key_secret")
+    elif a_rejected:
+        out["audio"]["error"] = ("the audio key was rejected (401) on %s: the key is invalid or revoked, "
+                                 "re-sync it (obs_stream_sync_secrets)" % ", ".join(a_rejected[:4]))
+    elif a_blocked:
+        out["audio"]["error"] = ("the audio key's scope blocks %s: add them to that key's scope "
+                                 "(runbook add-a-stream, 'ensure-scope')" % ", ".join(a_blocked[:4]))
+    elif rejected:
         out["audio"]["error"] = ("the page key was rejected (401) on %s: the key is invalid or revoked, "
                                  "re-sync it (obs_stream_sync_secrets)" % ", ".join(rejected[:4]))
     elif blocked:

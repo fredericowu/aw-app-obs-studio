@@ -71,6 +71,8 @@ button.armed{background:var(--bad);color:#fff;border-color:var(--bad)}button:dis
     <div><label for="a-keyname">Stream key secret name</label><input id="a-keyname" placeholder="youtube_stream_key_radio"></div>
     <div><label for="a-key">Stream key (stored in Secrets, never shown again)</label><input id="a-key" type="password" autocomplete="off"></div>
     <div><label for="a-pagekey">Page key secret name (optional)</label><input id="a-pagekey"></div>
+    <div><label for="a-audioup">Audio upstream, https base URL (optional)</label><input id="a-audioup"></div>
+    <div><label for="a-audiokey">Audio key secret name (with audio upstream)</label><input id="a-audiokey"></div>
   </div>
   <div class="row"><label><input type="checkbox" id="a-auto"> autostart</label>
   <label><input type="checkbox" id="a-grant" checked> let obs-studio read this key without asking each time</label></div>
@@ -273,7 +275,9 @@ function streamCard(sid, s) {
   const [w3, keyname] = field(sid, 'stream_key_secret', 'Stream key secret name', spec.stream_key_secret);
   const [w4, pagekey] = field(sid, 'page_key_secret', 'Page key secret name', spec.page_key_secret);
   const [w5, rtmp] = field(sid, 'rtmp_server', 'RTMP server (blank = YouTube)', spec.rtmp_server);
-  [w1, w2, w3, w4, w5].forEach(w => grid.appendChild(w));
+  const [w6, audioup] = field(sid, 'audio_upstream', 'Audio upstream (https base URL, optional)', spec.audio_upstream);
+  const [w7, audiokey] = field(sid, 'audio_key_secret', 'Audio key secret name', spec.audio_key_secret);
+  [w1, w2, w3, w4, w5, w6, w7].forEach(w => grid.appendChild(w));
   const wa = el('div'); wa.appendChild(el('label', '', 'Audio'));
   const audio = el('select'); audio.dataset.k = sid + ':audio';
   ['page', 'off'].forEach(x => { const o = el('option', '', x); o.value = x; if ((spec.audio || 'off') === x) o.selected = true; audio.appendChild(o); }); wa.appendChild(audio); grid.appendChild(wa);
@@ -291,7 +295,8 @@ function streamCard(sid, s) {
   const save = el('button', '', 'Save changes'); save.disabled = running; if (running) save.title = 'Stop the stream to edit it';
   save.onclick = async () => {
     const body = {page_url: url.value.trim(), audio: audio.value, autostart: auto.checked, rtmp_server: rtmp.value.trim(),
-      stream_key_secret: keyname.value.trim(), page_key_secret: pagekey.value.trim(), youtube_broadcast_id: yt.value.trim()};
+      stream_key_secret: keyname.value.trim(), page_key_secret: pagekey.value.trim(),
+      audio_upstream: audioup.value.trim(), audio_key_secret: audiokey.value.trim(), youtube_broadcast_id: yt.value.trim()};
     say('saving...', ''); const r = await call('PATCH', API + '/streams/' + encodeURIComponent(sid), body);
     say(r.ok ? 'Saved.' : 'FAILED: ' + errText(r.data, r.status, 'save'), r.ok ? 'ok' : 'bad'); refresh();
   };
@@ -400,11 +405,13 @@ $('add-btn').onclick = async () => {
   const spec = {id, page_url: url, audio: $('a-audio').value, autostart: $('a-auto').checked};
   if (keyname) spec.stream_key_secret = keyname;
   if ($('a-pagekey').value.trim()) spec.page_key_secret = $('a-pagekey').value.trim();
+  if ($('a-audioup').value.trim()) spec.audio_upstream = $('a-audioup').value.trim();
+  if ($('a-audiokey').value.trim()) spec.audio_key_secret = $('a-audiokey').value.trim();
   if ($('a-yt').value.trim()) spec.youtube_broadcast_id = $('a-yt').value.trim();
   msg(m, 'Adding...', '');
   const r = await call('POST', API + '/streams', spec);
   msg(m, r.ok ? 'Added "' + id + '". ' + ((r.data.result || {}).page_key || '') : 'FAILED: ' + errText(r.data, r.status, 'add'), r.ok ? 'ok' : 'bad');
-  if (r.ok) ['a-id', 'a-url', 'a-yt', 'a-keyname', 'a-pagekey'].forEach(x => $(x).value = '');
+  if (r.ok) ['a-id', 'a-url', 'a-yt', 'a-keyname', 'a-pagekey', 'a-audioup', 'a-audiokey'].forEach(x => $(x).value = '');
   await loadSecrets(); refresh();
 };
 

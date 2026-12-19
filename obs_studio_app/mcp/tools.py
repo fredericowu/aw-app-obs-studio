@@ -85,6 +85,15 @@ def _sync_page_key(sid: str, entry: dict, override, value: str | None = None) ->
     return {"page_key": "synced"}
 
 
+def _sync_audio_key(sid: str, entry: dict, override) -> dict:
+    name = entry.get("audio_key_secret")
+    if not name:
+        return {}
+    value = secrets_client.fetch_secret(name, f"obs-studio: deliver the audio key for stream {sid}")
+    host.sync_page_key(sid, value, override, filename="audio.key")
+    return {"audio_key": "synced"}
+
+
 def _obs_stream_add(args: dict) -> str:
     spec = {k: v for k, v in args.items() if k != "remote_host_id"}
     entry = _reg().add(spec, _max_streams())
@@ -96,6 +105,7 @@ def _obs_stream_add(args: dict) -> str:
     result: dict = {"stream": entry}
     try:
         result.update(_sync_page_key(entry["id"], entry, _override(args)))
+        result.update(_sync_audio_key(entry["id"], entry, _override(args)))
     except (secrets_client.SecretError, host.AgentError, remote_host.HostCommandFailed) as exc:
         result["page_key"] = f"not synced: {exc}"
     return json.dumps(result, indent=2)
@@ -110,6 +120,7 @@ def _obs_stream_reconcile(args: dict) -> str:
     result: dict = {"stream": entry}
     try:
         result.update(_sync_page_key(sid, entry, _override(args)))
+        result.update(_sync_audio_key(sid, entry, _override(args)))
     except (secrets_client.SecretError, host.AgentError, remote_host.HostCommandFailed) as exc:
         result["page_key"] = f"not synced: {exc}"
     return json.dumps(result, indent=2)
@@ -128,7 +139,9 @@ def _obs_stream_remove(args: dict) -> str:
 
 def _obs_stream_sync_secrets(args: dict) -> str:
     sid = _known_stream(args)
-    return json.dumps({"stream": sid, **_sync_page_key(sid, _reg().get(sid), _override(args))})
+    entry = _reg().get(sid)
+    return json.dumps({"stream": sid, **_sync_page_key(sid, entry, _override(args)),
+                       **_sync_audio_key(sid, entry, _override(args))})
 
 
 def _is_local(server: str) -> bool:
@@ -176,6 +189,7 @@ def _deliver_and_start(plan: dict, override, stop_first: bool = False) -> str:
     try:
         if entry.get("page_key_secret"):
             _sync_page_key(sid, entry, override)
+        _sync_audio_key(sid, entry, override)
         if stop_first:
             host.stream_stop(sid, override)
         host.sync_stream_key(sid, key, server, override)
@@ -310,6 +324,10 @@ _HOST_PROP = {"remote_host_id": {"type": "string",
                                  "description": "Override the configured host id for this call."}}
 _STREAM = {"type": "string", "description": "Stream id, e.g. 'office'. Required: there is no default stream."}
 _VIDEO = {k: {"type": "integer"} for k in registry.VIDEO_KEYS}
+_AUDIO_UP = {
+    "audio_upstream": {"type": "string", "description": "Optional https base URL (no path, query or credentials) "
+                       "that serves GET /api/apps/dj/* for the page, with its own key. Set together with audio_key_secret."},
+    "audio_key_secret": {"type": "string", "description": "Vault secret NAME of the key sent only to audio_upstream."}}
 
 TOOLS = [
     {
@@ -339,6 +357,7 @@ TOOLS = [
             "id": {"type": "string", "description": "^[a-z][a-z0-9-]{1,23}$"},
             "page_url": {"type": "string", "description": "http(s) URL of the page to stream."},
             "page_key_secret": {"type": "string", "description": "Vault secret NAME of the page's read-only key."},
+            **_AUDIO_UP,
             "stream_key_secret": {"type": "string", "description": "Vault secret NAME of the YouTube key. Two streams may not name the same secret."},
             "rtmp_server": {"type": "string", "description": "rtmp(s) ingest URL; default is YouTube's. A 127.0.0.1 sink is a test target."},
             "youtube_broadcast_id": {"type": "string"},
@@ -358,7 +377,7 @@ TOOLS = [
             "stream": _STREAM,
             "page_url": {"type": "string"}, "audio": {"type": "string", "enum": ["off", "page"]},
             "autostart": {"type": "boolean"}, "monitor": {"type": "boolean"}, "rtmp_server": {"type": "string"},
-            "page_key_secret": {"type": "string"}, "stream_key_secret": {"type": "string"},
+            "page_key_secret": {"type": "string"}, "stream_key_secret": {"type": "string"}, **_AUDIO_UP,
             "youtube_broadcast_id": {"type": "string"}, **_VIDEO, **_HOST_PROP}},
     },
     {
@@ -376,7 +395,7 @@ TOOLS = [
     },
     {
         "name": "obs_stream_sync_secrets",
-        "description": "Re-deliver a stream's page key from the vault to the Mac (0600 file, never printed).",
+        "description": "Re-deliver a stream's page key (and audio key, when audio_key_secret is set) from the vault to the Mac (0600 files, never printed).",
         "inputSchema": {"type": "object", "required": ["stream"],
                         "properties": {"stream": _STREAM, **_HOST_PROP}},
     },

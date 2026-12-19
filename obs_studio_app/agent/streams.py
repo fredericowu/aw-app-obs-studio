@@ -74,6 +74,23 @@ def split_page_url(page_url):
     return "%s://%s" % (parts.scheme, parts.netloc), path
 
 
+AUDIO_LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+
+def valid_audio_upstream(value):
+    """https base URL, no path/query/fragment/credentials; plain http for loopback only."""
+    try:
+        parts = urlsplit(str(value))
+        host = parts.hostname
+    except ValueError:
+        return False
+    if not host or parts.username or parts.password or parts.query or parts.fragment:
+        return False
+    if parts.path not in ("", "/"):
+        return False
+    return parts.scheme == "https" or (parts.scheme == "http" and host in AUDIO_LOCAL_HOSTS)
+
+
 def _write_private(path, text):
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     tmp = path + ".tmp"
@@ -165,6 +182,17 @@ class Stream:
     def has_page_key(self):
         return bool(self.page_key())
 
+    def audio_base(self):
+        """The second upstream for /api/apps/dj/*, "" when not configured."""
+        up = self.cfg.get("audio_upstream")
+        return str(up).rstrip("/") if up and valid_audio_upstream(up) else ""
+
+    def audio_key(self):
+        return _read_text(self.p("secrets", "audio.key"))
+
+    def has_audio_key(self):
+        return bool(self.audio_key())
+
     # ------------------------------------------------------- stream session
     # session.json = {"server": ..., "key": ...}, 0600 inside the 0700 dir. The
     # key reaches OBS only over the loopback websocket; it is never in argv, a
@@ -204,9 +232,9 @@ class Stream:
 
     def redact(self, text):
         text = str(text)
-        k = self.key()
-        if k:
-            text = text.replace(k, "[redacted]")
+        for k in (self.key(), self.page_key(), self.audio_key()):
+            if k:
+                text = text.replace(k, "[redacted]")
         return text
 
     def set_error(self, text):
@@ -225,7 +253,8 @@ class Stream:
         stream's setup_error, naming the port, not a crash of the agent."""
         base, path = split_page_url(self.cfg["page_url"])
         made = []
-        for what, build in (("relay", lambda: relay.make_relay(self.stats, base, self.page_key, self.ports["relay"])),
+        for what, build in (("relay", lambda: relay.make_relay(
+            self.stats, base, self.page_key, self.ports["relay"], self.audio_base(), self.audio_key)),
                             ("shell", lambda: relay.make_shell(
                                 self.stats, "http://127.0.0.1:%d%s" % (self.ports["relay"], path), self.ports["shell"]))):
             try:
@@ -566,6 +595,7 @@ class Stream:
                 "obs": {"running": self.alive(), "pid": self.pid, "restarts": self.wd.restarts,
                         "uptime_s": int(now - self.started_at) if self.alive() else 0},
                 "page": self.stats.snapshot(), "page_key": self.has_page_key(),
+                "audio_upstream": self.audio_base(), "audio_key": self.has_audio_key() if self.audio_base() else None,
                 "key_delivered": self.has_key(), "streaming": self.streaming,
                 "takeover": self.takeover, "watchdog": {
                     "last_action": self.wd.last_action,
