@@ -350,6 +350,7 @@ class Stream:
         with self.lock:
             if self.alive():
                 return
+            self.stats.clear_refusals()
             if not os.access(self.obs_bin, os.X_OK):
                 self.last_error = "OBS is not installed"
                 return
