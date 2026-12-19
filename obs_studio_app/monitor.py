@@ -321,10 +321,14 @@ def run_once(config: dict, now: float | None = None, sleep=time.sleep) -> dict:
     state["policy"] = {"saved": want, "enforced": mac, "in_sync": (mac == want) if isinstance(mac, dict) else None}
     # compare with what the MAC reports, not with a cache of what was pushed: a Mac that lost
     # agent.json, was reinstalled or never took the push is caught on the next check
+    if mac == want:
+        state["policy_push_alerted"] = False     # delivered by whatever means: a later failure alerts afresh
     if facts["host_state"] not in HOST_SKIP and facts.get("agent_version") and mac != want:
         try:
-            host.agent_settings(cfg["auto_restart"], cfg["restart_cap_per_hour"])
-            state["policy"]["in_sync"] = True
+            echo = host.agent_settings(cfg["auto_restart"], cfg["restart_cap_per_hour"]) or {}
+            applied = {"auto_restart": echo.get("auto_restart"), "restart_cap_per_hour": echo.get("restart_cap_per_hour")}
+            state["policy"]["enforced"] = applied      # what the Mac answered, not what was asked
+            state["policy"]["in_sync"] = applied == want
             state["policy_push_alerted"] = False
         except (host.AgentError, remote_host.HostOffline, remote_host.HostCommandFailed,
                 remote_host.HostNotFound, remote_host.NotConfigured) as exc:

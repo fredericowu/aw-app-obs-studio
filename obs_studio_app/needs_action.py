@@ -46,7 +46,7 @@ def from_status(status: dict, shipped_agent_version: int | None) -> list[dict]:
     if pol.get("in_sync") is False:
         items.append(_item("policy-global", None, "The Mac enforces a different global restart policy than the one saved "
                            f"here (saved {pol.get('saved')}, Mac {pol.get('enforced')}). The monitor pushes it at its "
-                           "next check; Save in Health monitor pushes it now."))
+                           "next check."))
     for sid, entry in sorted((status.get("streams") or {}).items()):
         st = entry.get("state")
         rec = entry.get("recovery") or {}

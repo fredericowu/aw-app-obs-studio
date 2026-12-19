@@ -178,6 +178,30 @@ def test_an_undeliverable_restrictive_policy_is_alerted_once(data_home, monkeypa
     assert quiet == []
 
 
+def test_a_successful_push_reports_what_the_mac_answered(data_home, monkeypatch):
+    echo = {"ok": True, "auto_restart": False, "restart_cap_per_hour": 3}
+    state = _run(monkeypatch, lambda *a, **k: echo, {"auto_restart": False},
+                 agent_policy={"auto_restart": True, "restart_cap_per_hour": 3})
+    assert state["policy"]["enforced"] == {"auto_restart": False, "restart_cap_per_hour": 3} and state["policy"]["in_sync"] is True
+    lying = {"ok": True, "auto_restart": True, "restart_cap_per_hour": 3}       # the Mac did not take it
+    state = _run(monkeypatch, lambda *a, **k: lying, {"auto_restart": False},
+                 agent_policy={"auto_restart": True, "restart_cap_per_hour": 3})
+    assert state["policy"]["enforced"]["auto_restart"] is True and state["policy"]["in_sync"] is False
+
+
+def test_the_undeliverable_alert_rearms_after_the_policy_matches_again(data_home, monkeypatch):
+    alerts = []
+
+    def refuse(*a, **k):
+        raise host.AgentError("down")
+    mismatch = {"auto_restart": True, "restart_cap_per_hour": 3}
+    match = {"auto_restart": False, "restart_cap_per_hour": 3}
+    _run(monkeypatch, refuse, {"auto_restart": False}, agent_policy=mismatch, alerts=alerts)    # fails: alert
+    _run(monkeypatch, refuse, {"auto_restart": False}, agent_policy=match, alerts=alerts)       # Mac took it elsewhere
+    _run(monkeypatch, refuse, {"auto_restart": False}, agent_policy=mismatch, alerts=alerts)    # fails again
+    assert len(alerts) == 2
+
+
 def test_not_configured_does_not_crash_the_push(data_home, monkeypatch):
     def nc(*a, **k):
         raise remote_host.NotConfigured("no host")
