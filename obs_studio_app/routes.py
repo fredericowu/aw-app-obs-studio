@@ -63,6 +63,19 @@ def build_routes(ctx=None) -> FastAPI:
     async def get_monitor(stream: str = ""):
         return await run_in_threadpool(_tool, "obs_monitor_status", {"stream": stream})
 
+    @app.post("/monitor/apply")
+    async def post_monitor_apply(body: dict = Body(...)):
+        """Tell the Mac the global restart policy NOW, instead of at the next monitor check.
+        The panel orders it: restricting goes here first and then saves; relaxing saves first
+        and then comes here. Returns what the Mac says it holds."""
+        def _apply():
+            ar, cap = body.get("auto_restart"), body.get("restart_cap_per_hour")
+            if not isinstance(ar, bool) or not isinstance(cap, int) or isinstance(cap, bool) or not 0 <= cap <= 20:
+                return JSONResponse({"ok": False, "error": "auto_restart must be true or false and "
+                                     "restart_cap_per_hour 0-20"}, status_code=400)
+            return _guard(lambda: {"agent": host.agent_settings(ar, cap)})
+        return await run_in_threadpool(_apply)
+
     @app.post("/ensure-scope")
     async def post_ensure_scope(scope: str = "", dry_run: bool = False):
         return await run_in_threadpool(_tool, "obs_ensure_scope", {"scope": scope, "dry_run": dry_run})

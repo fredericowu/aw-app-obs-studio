@@ -287,7 +287,7 @@ def test_a_failed_update_cannot_roll_back_a_later_successful_one(mac, monkeypatc
     release, a_in_put = threading.Event(), threading.Event()
     calls = []
 
-    def put(spec, max_streams, override=None):
+    def put(spec, max_streams, override=None, policy=None):
         calls.append(spec["page_url"])
         if spec["page_url"].endswith("/a"):
             a_in_put.set()

@@ -122,18 +122,28 @@ def agent_call(path: str, body: dict | None = None, host_override: str | None = 
 
 
 MONITOR_MIN_AGENT = 5   # first agent whose restart gate reads a stream's ``monitor``
+AUTO_RESTART_MIN_AGENT = 7   # first agent with the per-stream auto_restart flag and the veto over every automatic path
 AUDIO_UPSTREAM_MIN_AGENT = 6   # first agent whose relay routes /api/apps/dj/* to ``audio_upstream``
 
 
-def stream_put(spec: dict, max_streams: int, host_override: str | None = None) -> dict:
-    """Create or update a stream on the Mac. The spec holds no secret."""
-    agent_call("/settings", {"max_streams": int(max_streams)}, host_override)
+def stream_put(spec: dict, max_streams: int, host_override: str | None = None,
+               policy: dict | None = None) -> dict:
+    """Create or update a stream on the Mac. The spec holds no secret. ``policy`` is the
+    global restart policy ({auto_restart, restart_cap_per_hour}); it rides in the same
+    /settings call so the Mac never holds a stream without the policy that governs it."""
+    body = {"max_streams": int(max_streams)}
+    if policy:
+        body.update(auto_restart=bool(policy["auto_restart"]),
+                    restart_cap_per_hour=int(policy["restart_cap_per_hour"]))
+    agent_call("/settings", body, host_override)
     sid = registry.require_id(spec.get("id"))
     need = [(MONITOR_MIN_AGENT, "monitor=false")] if spec.get("monitor") is False else []
+    if spec.get("auto_restart") is False:
+        need.append((AUTO_RESTART_MIN_AGENT, "auto_restart=false"))
     if spec.get("audio_upstream"):
         need.append((AUDIO_UPSTREAM_MIN_AGENT, "audio_upstream"))
     if need:
-        # an older agent drops an unknown key (``monitor``, ``audio_upstream``) and would run the
+        # an older agent drops an unknown key (``monitor``, ``auto_restart``, ``audio_upstream``) and would run the
         # stream without it: ask BEFORE the PUT, which would create the stream there
         ver = agent_call("/state", None, host_override).get("agent_version")
         for minimum, what in need:

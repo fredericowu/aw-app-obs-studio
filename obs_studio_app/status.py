@@ -105,9 +105,37 @@ def obs_status(config: dict | None, host_override: str | None = None, now: float
     if result["state"] not in ("stale", "not_installed", "installing", "setup_error") \
             and isinstance((agent_state or {}).get("streams"), dict):
         result["agent_streams"] = agent_state["streams"]
+        if isinstance(agent_state.get("policy"), dict):
+            result["agent_policy"] = agent_state["policy"]
         if isinstance(agent_state.get("listeners"), dict):
             result["listeners"] = agent_state["listeners"]
     return result
+
+
+def policy_view(spec: dict, mac: dict | None) -> dict:
+    """What is saved beside what the Mac enforces. ``veto`` leads: a dead held stream under a
+    veto still reads ``starting`` or ``retrying`` from the agent's own state label, so a
+    reader must look at ``veto`` first. ``in_sync`` is None with no agent data (unknown)."""
+    saved = {"monitor": spec.get("monitor", True) is not False,
+             "auto_restart": spec.get("auto_restart", True) is not False}
+    if not isinstance(mac, dict):
+        return {"recovery": {"saved": saved, "enforced": None, "veto": None, "in_sync": None}}
+    enforced = {"monitor": bool(mac.get("monitor", True)),
+                "auto_restart": bool(mac.get("stream_auto_restart", True)),
+                "restarts_allowed": bool(mac.get("auto_restart_enforced")),
+                "global_auto_restart": mac.get("global_auto_restart")}
+    in_sync = enforced["monitor"] == saved["monitor"] and enforced["auto_restart"] == saved["auto_restart"]
+    return {"recovery": {"saved": saved, "enforced": enforced, "veto": mac.get("veto") or "", "in_sync": in_sync}}
+
+
+def global_policy_view(out: dict, cfg: dict) -> dict:
+    """The saved global switch beside the one the Mac reports; ``in_sync`` None = unknown."""
+    mac = out.get("agent_policy")
+    saved = {"auto_restart": cfg["auto_restart"], "restart_cap_per_hour": cfg["restart_cap_per_hour"]}
+    if not isinstance(mac, dict):
+        return {"saved": saved, "enforced": None, "in_sync": None}
+    enforced = {"auto_restart": mac.get("auto_restart"), "restart_cap_per_hour": mac.get("restart_cap_per_hour")}
+    return {"saved": saved, "enforced": enforced, "in_sync": enforced == saved}
 
 
 def with_streams(out: dict, registered: dict) -> dict:
@@ -132,6 +160,7 @@ def with_streams(out: dict, registered: dict) -> dict:
                          restarts_last_hour=h.get("restarts_last_hour"),
                          auto_restart_blocked=h.get("auto_restart_blocked"),
                          monitor=spec.get("monitor", True))
+            entry.update(policy_view(spec, h.get("policy")))
             if h.get("error"):
                 entry["error"] = h["error"]
         merged[sid] = entry

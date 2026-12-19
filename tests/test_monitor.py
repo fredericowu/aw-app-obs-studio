@@ -205,20 +205,24 @@ def test_removed_and_unregistered_streams_are_forgotten_not_touched():
 # ------------------------------------------------------------- runner, with fakes
 @pytest.fixture
 def runner(monkeypatch, tmp_path):
-    calls = {"recover": [], "stop": [], "start": [], "alerts": [], "settings": [], "vault": []}
+    calls = {"recover": [], "stop": [], "start": [], "alerts": [], "settings": [], "vault": [], "mac_policy": None}
     registry.Registry().add({"id": "office", "page_url": "https://h.test/o", "stream_key_secret": "yt_o", "autostart": True}, 4)
     registry.Registry().add({"id": "radio", "page_url": "https://h.test/r", "stream_key_secret": "yt_r"}, 4)
     host_streams = {"office": {"state": "sending", "intended": True, "restarts_last_hour": 0, "auto_restart_blocked": ""},
                     "radio": {"state": "sending", "intended": True, "restarts_last_hour": 0, "auto_restart_blocked": ""}}
     monkeypatch.setattr(status, "obs_status", lambda cfg, host_override=None: {
-        "state": "sending", "agent_version": 4, "agent_streams": {k: dict(v, slot=0) for k, v in host_streams.items()}})
+        "state": "sending", "agent_version": 4, "agent_policy": calls["mac_policy"],
+        "agent_streams": {k: dict(v, slot=0) for k, v in host_streams.items()}})
     monkeypatch.setattr(host, "shipped_agent_version", lambda: 4)
     verdicts = {"office": bad(), "radio": good()}
     monkeypatch.setattr(host, "stream_verify", lambda sid, o=None: verdicts[sid])
     monkeypatch.setattr(host, "stream_recover", lambda sid, o=None: calls["recover"].append(sid) or {"ok": True})
     monkeypatch.setattr(host, "stream_stop", lambda *a, **k: calls["stop"].append(a))
     monkeypatch.setattr(host, "stream_start", lambda *a, **k: calls["start"].append(a))
-    monkeypatch.setattr(host, "agent_settings", lambda *a, **k: calls["settings"].append(a))
+    def pushed(a, cap, *k, **kw):
+        calls["settings"].append((a, cap))
+        calls["mac_policy"] = {"auto_restart": a, "restart_cap_per_hour": cap}
+    monkeypatch.setattr(host, "agent_settings", pushed)
     monkeypatch.setattr(secrets_client, "fetch_secret", lambda *a, **k: calls["vault"].append(a) or "k")
     monkeypatch.setattr(monitor, "send_telegram", lambda text: calls["alerts"].append(text) or True)
     calls["host_streams"], calls["verdicts"] = host_streams, verdicts
@@ -357,12 +361,14 @@ def test_a_real_v3_snapshot_is_alerted_as_out_of_date_not_read_as_a_deliberate_s
     assert state["streams"]["office"]["intent"] is True and runner["recover"] == []
 
 
-def test_switching_the_mac_re_pushes_the_restart_policy(runner):
+def test_the_policy_is_compared_with_what_the_mac_reports_not_with_a_cache(runner):
+    runner["alerts"].clear()
     monitor.run_once({"remote_host_id": "mac-a", "auto_restart": False}, now=T0, sleep=lambda s: None)
     monitor.run_once({"remote_host_id": "mac-a", "auto_restart": False}, now=T0 + 120, sleep=lambda s: None)
-    assert runner["settings"] == [(False, 3)]
+    assert runner["settings"] == [(False, 3)]                   # the Mac now reports it: no re-push
+    runner["mac_policy"] = None                                 # another Mac, or agent.json lost
     monitor.run_once({"remote_host_id": "mac-b", "auto_restart": False}, now=T0 + 240, sleep=lambda s: None)
-    assert runner["settings"] == [(False, 3), (False, 3)]       # same version, other Mac: pushed again
+    assert runner["settings"] == [(False, 3), (False, 3)]
 
 
 def test_a_stop_during_the_recover_sends_no_restart_notice_at_all(runner, monkeypatch):
