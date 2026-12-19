@@ -25,7 +25,7 @@ import ledger
 import streams as streams_mod  # noqa: E402
 import watchdog  # noqa: E402
 
-AGENT_VERSION = 6
+AGENT_VERSION = 7
 ROOT = os.path.expanduser("~/.aw-obs-studio")
 OBS_APP = os.path.join(ROOT, "OBS.app")
 OBS_BIN = os.path.join(OBS_APP, "Contents", "MacOS", "OBS")
@@ -56,7 +56,8 @@ atomic_json = streams_mod._atomic_json
 
 
 def settings():
-    cfg = {"max_streams": DEFAULT_MAX_STREAMS, "auto_restart": ledger.DEFAULT_AUTO_RESTART,
+    # no default for auto_restart: a policy never delivered is unknown, and unknown vetoes
+    cfg = {"max_streams": DEFAULT_MAX_STREAMS, "auto_restart": None,
            "restart_cap_per_hour": ledger.DEFAULT_CAP}
     try:
         with open(p("agent.json")) as f:
@@ -66,28 +67,85 @@ def settings():
     return cfg
 
 
-MONITOR_OFF = "monitor is off for this stream"
+MONITOR_OFF = ledger.MONITOR_OFF
+FLAGS = ("monitor", "auto_restart")      # per-stream policy flags: change live, never part of the spec
+
+
+def veto_reason(s):
+    return ledger.veto(settings(), s.cfg)
+
+
+def note_block(s, why):
+    if why and s.block_reason != why:
+        log("stream %s: automatic action refused: %s" % (s.id, why))
+    if why in ledger.VETO_REASONS:
+        show_veto(s, why)
+    else:
+        s.block_reason = why
 
 
 def auto_restart_gate(s, now):
     """May ONE more automatic restart of ``s`` happen now? One answer for the
     watchdog's RESTART_OBS, the supervisor's relaunch of a dead OBS and the
-    monitor's /recover: ``auto_restart`` on, and fewer than the cap in the
-    persisted rolling-hour ledger. The reason is kept on the stream so the
-    snapshot (and so the monitor) can say why nothing was restarted."""
-    if s.cfg.get("monitor", True) is False:
-        why = MONITOR_OFF
-        if s.block_reason != why:
-            log("stream %s: automatic restart refused: %s" % (s.id, why))
-        s.block_reason = why
+    monitor's /recover. Two layers: the VETO (global switch, the stream's own
+    flags, a policy never delivered) and the CAP (rolling hour over the persisted
+    ledger). The reason is kept on the stream so the snapshot (and so the monitor)
+    can say why nothing was restarted."""
+    why = veto_reason(s)
+    if why:
+        note_block(s, why)
         return False, why
     cfg = settings()
-    ok, why = ledger.allowed(s.restart_stamps(), now, bool(cfg.get("auto_restart", True)),
+    ok, why = ledger.allowed(s.restart_stamps(), now, True,
                              int(cfg.get("restart_cap_per_hour", ledger.DEFAULT_CAP)))
-    if not ok and s.block_reason != why:
-        log("stream %s: automatic restart refused: %s" % (s.id, why))
-    s.block_reason = "" if ok else why
+    note_block(s, "" if ok else why)
     return ok, why
+
+
+def show_veto(s, why):
+    """Display a veto reason, but never over the reason of a cap/recover hold: the
+    cause of that hold stays what it was (``policy.veto`` carries the veto)."""
+    if not s.hold or s.veto_hold:
+        s.block_reason = why
+
+
+def place_veto_hold(s, why):
+    """Hold ``s`` because a veto applies. Only a hold placed here is marked as a veto's:
+    a stream already held by the cap (or a recover) keeps that cause, whatever the
+    displayed ``block_reason`` says, so lifting the veto cannot release it."""
+    if not s.hold:
+        s.hold, s.veto_hold = True, True
+    show_veto(s, why)
+
+
+def clear_hold(s):
+    s.hold, s.veto_hold, s.block_reason = False, False, ""
+
+
+def apply_policy_change(s):
+    """A flag or the global switch changed: hold what a veto now forbids, and lift
+    ONLY the hold a veto placed (never a cap hold, never during a recover)."""
+    why = veto_reason(s)
+    if why:
+        if not s.alive():          # cancel a relaunch already authorised (restart backoff)
+            place_veto_hold(s, why)
+        else:
+            show_veto(s, why)
+    elif s.veto_hold and not s.recovering:
+        # A relaunch after this lift is a deferred revive/relaunch the veto postponed. It is
+        # deliberately not a recovery, so it writes no ledger entry.
+        clear_hold(s)
+    elif s.block_reason in ledger.VETO_REASONS and not s.hold:
+        s.block_reason = ""
+
+
+def stream_policy(s):
+    cfg, why = settings(), veto_reason(s)
+    return {"veto": why, "auto_restart_enforced": not why,
+            "stream_auto_restart": s.cfg.get("auto_restart", True) is not False,
+            "monitor": s.cfg.get("monitor", True) is not False,
+            "global_auto_restart": cfg.get("auto_restart"),
+            "restart_cap_per_hour": int(cfg.get("restart_cap_per_hour", ledger.DEFAULT_CAP))}
 
 
 def control_token():
@@ -100,7 +158,9 @@ def control_token():
 
 # ----------------------------------------------------------------- registry
 def new_stream(cfg):
-    return streams_mod.Stream(ROOT, OBS_BIN, cfg, log)
+    s = streams_mod.Stream(ROOT, OBS_BIN, cfg, log)
+    s.policy_fn = lambda: stream_policy(s)
+    return s
 
 
 def validate_cfg(body, existing=None):
@@ -113,10 +173,13 @@ def validate_cfg(body, existing=None):
     cfg = {"id": sid, "page_url": body["page_url"],
            "audio": body.get("audio") if body.get("audio") in ("off", "page") else "off",
            "autostart": bool(body.get("autostart", False))}
-    monitor = body.get("monitor", True)
-    if not isinstance(monitor, bool):
-        raise ValueError("monitor must be true or false")
-    cfg["monitor"] = monitor
+    for flag in FLAGS:
+        # an omitted flag keeps the stored value: a push that drops the key must not
+        # silently turn recovery back on
+        v = body.get(flag, (existing or {}).get(flag, True))
+        if not isinstance(v, bool):
+            raise ValueError("%s must be true or false" % flag)
+        cfg[flag] = v
     up = body.get("audio_upstream")
     if up:
         if not streams_mod.valid_audio_upstream(up):
@@ -159,27 +222,28 @@ def load_streams():
         s.start_servers()
         s.adopt()
         s.resume_if_streaming()    # also with no OBS to adopt (reboot): an autostart stream regains its intent
+        why = veto_reason(s)
+        if s.streaming and not s.alive() and why:
+            place_veto_hold(s, why)   # keep the intent, but do not revive OBS under a veto
+            log("stream %s: not revived at load: %s" % (sid, why))
         STREAMS[sid] = s
 
 
 def add_stream(body):
     with LOCK:
-        cfg = validate_cfg(body)
-        old = STREAMS.get(cfg["id"])
+        old = STREAMS.get(body.get("id"))
+        cfg = validate_cfg(body, old.cfg if old is not None else None)
         if old is not None and old.bound:
-            # ``monitor`` only gates the restart policy, so it changes live (also while it
-            # runs, and an older stream.json without the key counts as monitor=true)
-            rest = lambda c: {k: v for k, v in c.items() if k != "monitor"}  # noqa: E731
+            # the flags only gate the restart policy, so they change live (also while it
+            # runs, and an older stream.json without a key counts as true)
+            rest = lambda c: {k: v for k, v in c.items() if k not in FLAGS}  # noqa: E731
             if rest(cfg) == rest(old.cfg):
-                if cfg["monitor"] != old.cfg.get("monitor", True):
-                    save_stream({**old.cfg, "monitor": cfg["monitor"]})   # persist first: a failed save changes nothing live
-                    old.cfg["monitor"] = cfg["monitor"]
-                    if not cfg["monitor"]:
-                        if not old.alive():       # cancel a relaunch already authorised (restart backoff)
-                            old.hold, old.block_reason = True, MONITOR_OFF
-                    elif old.block_reason == MONITOR_OFF and not old.recovering:
-                        old.hold, old.block_reason = False, ""   # only the hold the opt-out caused
-                    log("stream %s: monitor %s" % (old.id, "on" if cfg["monitor"] else "off"))
+                changed = {k: cfg[k] for k in FLAGS if cfg[k] != old.cfg.get(k, True)}
+                if changed:
+                    save_stream({**old.cfg, **changed})   # persist first: a failed save changes nothing live
+                    old.cfg.update(changed)
+                    apply_policy_change(old)
+                    log("stream %s: policy %s" % (old.id, changed))
                 return old  # re-asserting the registry's spec is a no-op, also while it runs
         if old is not None:
             if old.alive():
@@ -299,7 +363,7 @@ def start_stream(s, body):
             s.refusal = "max_streams (%d) reached" % settings()["max_streams"]
             raise ValueError(s.refusal)
         s.refusal, s.last_error = "", ""
-        s.hold, s.block_reason = False, ""
+        clear_hold(s)
         s.reapply = True      # an explicit start re-applies the session to a running output
         s.streaming, s.takeover, s.server = True, takeover, server
         s.desired = "streaming"
@@ -311,7 +375,7 @@ def start_stream(s, body):
 def stop_stream(s):
     with LOCK:
         s.streaming, s.takeover, s.refusal = False, False, ""
-        s.hold, s.block_reason = False, ""
+        clear_hold(s)
         s.desired = "stopped"
         s.persist_desired()
     try:
@@ -519,6 +583,10 @@ def observe(s, now):
 
 
 def act(s, actions, now):
+    why = veto_reason(s)
+    if why:                    # a veto stops all four actions, not only RESTART_OBS
+        note_block(s, why)
+        return
     for a in actions:
         log("stream %s: watchdog %s" % (s.id, a))
         try:
@@ -553,6 +621,12 @@ def watch_stream(s):
         if o.get("ws_ok"):
             s.live = {"at": now, "active": o["active"], "reconnecting": o["reconnecting"],
                       "bytes": o["bytes"]}
+        if veto_reason(s):
+            # Do not step: Watchdog._act records last_action (which reads as "retrying") and
+            # advances its escalation. Forget the observations so a lifted veto starts clean.
+            note_block(s, veto_reason(s))
+            s.wd.reset(now)
+            return
         act(s, s.wd.step(o, now), now)
         if s.streaming and o.get("ws_ok") and o.get("active"):
             s.wd.note_healthy(now)
@@ -806,7 +880,9 @@ def current_state():
     bench = HOST["bench"] or {}
     errors = [("%s: %s" % (sid, v["error"])) for sid, v in snaps.items() if v["error"]]
     return {"state": state, "agent_version": AGENT_VERSION, "updated_at": int(time.time()),
-            "pid": os.getpid(), "streams": snaps, "install": inst, "listeners": listener_check(),
+            "pid": os.getpid(), "streams": snaps,
+            "policy": {"auto_restart": settings().get("auto_restart"),
+                       "restart_cap_per_hour": settings().get("restart_cap_per_hour")}, "install": inst, "listeners": listener_check(),
             "bench": {"state": bench.get("state"), "streams": bench.get("streams")} if bench else None,
             "error": "; ".join(errors)[:300] or inst.get("error") or ""}
 
@@ -821,12 +897,16 @@ def supervise_once(now):
                 if s.pid:     # it died on its own: count it, back off
                     log("stream %s: OBS died" % s.id)
                     s.proc, s.pid, s.live = None, 0, None
-                    s.wd.note_restart(now)
-                    ok, _why = auto_restart_gate(s, now)
+                    ok, why = auto_restart_gate(s, now)
                     if ok:
+                        s.wd.note_restart(now)
                         s.note_auto_restart(now)
                     else:
-                        s.hold = True     # not relaunched until an explicit Start/recover
+                        if why in ledger.VETO_REASONS:
+                            place_veto_hold(s, why)
+                        else:
+                            s.wd.note_restart(now)
+                            s.hold = True     # cap: not relaunched until an explicit Start/recover
                 if s.wd.may_restart(now) and not s.hold:
                     threading.Thread(target=bring_up_and_stream, args=(s,), daemon=True).start()
         if want and s.alive() and s.bound and not s.bring_lock.locked():
@@ -958,7 +1038,9 @@ class Control(BaseHTTPRequestHandler):
                 cfg["restart_cap_per_hour"] = cap
             if not any(k in body for k in ("max_streams", "auto_restart", "restart_cap_per_hour")):
                 raise ValueError("nothing to change")
-            atomic_json(p("agent.json"), cfg)
+            atomic_json(p("agent.json"), {k: v for k, v in cfg.items() if v is not None})
+            for st in STREAMS.values():   # lifting a veto clears only the hold that veto caused
+                apply_policy_change(st)
             return self._reply(200, {"ok": True, "max_streams": cfg["max_streams"],
                                      "auto_restart": cfg["auto_restart"],
                                      "restart_cap_per_hour": cfg["restart_cap_per_hour"]})

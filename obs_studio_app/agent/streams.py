@@ -156,7 +156,9 @@ class Stream:
         self.refusal = ""           # why the last start was refused: the stream's setup_error
         self.recovering = False     # a recover worker is queued or running
         self.hold = False           # supervisor must not relaunch (cap reached, or a recover in flight)
+        self.veto_hold = False      # the hold above was placed by a veto (only that one a lifted veto may clear)
         self.block_reason = ""      # why the last automatic restart was refused
+        self.policy_fn = None       # set by the agent: the policy it enforces on this stream
         self.live = None            # last watchdog observation of the output
         self.watch_busy = threading.Lock()
         self.baseline = None        # GetStats at output start, for skipped-frame deltas
@@ -605,4 +607,5 @@ class Stream:
                 "intended": bool(self.streaming), "monitor": self.cfg.get("monitor", True),
                 "restarts_last_hour": ledger.count(self.restart_stamps(), now),
                 "auto_restart_blocked": self.block_reason,
+                "policy": self.policy_fn() if self.policy_fn else None,
                 "error": self.last_error}
