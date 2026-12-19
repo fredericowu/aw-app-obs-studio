@@ -48,6 +48,16 @@ document.getElementById("cover").style.display=h.cover?"flex":"none"}).catch(fun
 </script>"""
 
 
+MAX_REFUSED = 50   # per upstream: the newest refusals win, so a rotating URL cannot grow the map without bound
+
+
+def _remember(refused, path, status):
+    refused.pop(path, None)
+    refused[path] = status
+    while len(refused) > MAX_REFUSED:
+        refused.pop(next(iter(refused)))
+
+
 class Stats:
     """Shared between the relay, the shell and the control server."""
 
@@ -104,7 +114,7 @@ class Stats:
             if status in (401, 403):
                 self.denied.append((now, str(path)[:80], status))
                 if path:
-                    self.refused[str(path)[:80]] = status
+                    _remember(self.refused, str(path)[:80], status)
             elif 200 <= status < 400 and path:
                 self.refused.pop(str(path)[:80], None)
             self.denied = [d for d in self.denied if now - d[0] < 120][-50:]
@@ -124,7 +134,7 @@ class Stats:
             if status in (401, 403):
                 self.audio_denied.append((now, str(path)[:80], status))
                 if path:
-                    self.audio_refused[str(path)[:80]] = status
+                    _remember(self.audio_refused, str(path)[:80], status)
             elif 200 <= status < 400 and path:
                 self.audio_refused.pop(str(path)[:80], None)
             self.audio_denied = [d for d in self.audio_denied if now - d[0] < 120][-50:]
@@ -147,16 +157,12 @@ class Stats:
                 "upstream_ok_total": self.ok_total,
                 "upstream_ok": sum(1 for s in ups if 200 <= s < 400),
                 "upstream_bad": sum(1 for s in ups if not 200 <= s < 400),
-                "denied_paths": sorted({p for t, p, c in self.denied if now - t <= 120.0 and p and c == 403}
-                                       | {p for p, c in self.refused.items() if c == 403}),
-                "rejected_paths": sorted({p for t, p, c in self.denied if now - t <= 120.0 and p and c == 401}
-                                         | {p for p, c in self.refused.items() if c == 401}),
+                "denied_paths": sorted({p for p, c in self.refused.items() if c == 403}),
+                "rejected_paths": sorted({p for p, c in self.refused.items() if c == 401}),
                 "audio_upstream_ok": sum(1 for t, c in self.audio_up if now - t <= window and 200 <= c < 400),
                 "audio_upstream_bad": sum(1 for t, c in self.audio_up if now - t <= window and not 200 <= c < 400),
-                "audio_denied_paths": sorted({p for t, p, c in self.audio_denied if now - t <= 120.0 and p and c == 403}
-                                             | {p for p, c in self.audio_refused.items() if c == 403}),
-                "audio_rejected_paths": sorted({p for t, p, c in self.audio_denied if now - t <= 120.0 and p and c == 401}
-                                               | {p for p, c in self.audio_refused.items() if c == 401}),
+                "audio_denied_paths": sorted({p for p, c in self.audio_refused.items() if c == 403}),
+                "audio_rejected_paths": sorted({p for p, c in self.audio_refused.items() if c == 401}),
                 "audio_last_error": self.audio_error,
                 "last_ok_age_s": round(now - self.last_ok, 1) if self.last_ok else None,
                 "last_error": self.last_error,
@@ -247,7 +253,8 @@ def make_relay(stats, upstream_base, read_key, port, audio_base="", read_audio_k
         def _stream(self, resp):
             """Forward an event stream line by line; drop the upstream when the
             client goes away."""
-            stats.record_upstream(resp.status)
+            route = self.path.split("?")[0][:80]
+            stats.record_upstream(resp.status, "", route)
             self.send_response(resp.status)
             self.send_header("Content-Type", resp.headers.get("Content-Type"))
             self.send_header("Cache-Control", "no-cache")
@@ -261,7 +268,7 @@ def make_relay(stats, upstream_base, read_key, port, audio_base="", read_audio_k
                     if not line:
                         break
                     if time.time() - last_rec >= 10:   # a long-lived stream is still upstream traffic
-                        stats.record_upstream(resp.status)
+                        stats.record_upstream(resp.status, "", route)
                         last_rec = time.time()
                     self.wfile.write(line)
                     self.wfile.flush()
