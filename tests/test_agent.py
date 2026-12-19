@@ -496,7 +496,6 @@ def test_a_second_obs_waits_until_the_first_page_has_rendered(host_agent, monkey
             self.bring_lock = threading.Lock()
             self.stats = relay.Stats()
             self.up = False
-            self.auto_launch = False
 
         def alive(self):
             return self.up

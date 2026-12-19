@@ -82,7 +82,7 @@ def test_auto_restart_off_blocks_the_watchdog_and_the_supervisor(ha, tmp_path):
     d = stream(tmp_path, "radio", 1, alive=False)
     d.pid = 55                                                      # OBS died on its own
     launched = []
-    agent.bring_up_and_stream = lambda s: launched.append(s.id)
+    agent.bring_up_and_stream = lambda s, *a: launched.append(s.id)
     agent.supervise_once(NOW)
     assert launched == [] and d.hold and d.block_reason == "auto-restart is off"
 
@@ -93,7 +93,7 @@ def test_a_hand_killed_obs_is_not_relaunched_once_the_cap_is_spent(ha, tmp_path,
     for t in (NOW - 30, NOW - 20, NOW - 10):
         a.note_auto_restart(t)
     launched = []
-    monkeypatch.setattr(agent, "bring_up_and_stream", lambda s: launched.append(s.id))
+    monkeypatch.setattr(agent, "bring_up_and_stream", lambda s, *a: launched.append(s.id))
     agent.supervise_once(NOW)
     assert launched == [] and a.hold and "cap" in a.block_reason
     agent.supervise_once(NOW + 100)                                  # still not, on later passes
@@ -104,7 +104,7 @@ def test_a_dead_obs_within_the_cap_is_relaunched_and_counted(ha, tmp_path, monke
     a = stream(tmp_path, "office", 0, alive=False)
     a.pid = 55
     launched = []
-    monkeypatch.setattr(agent, "bring_up_and_stream", lambda s: launched.append(s.id))
+    monkeypatch.setattr(agent, "bring_up_and_stream", lambda s, *a: launched.append(s.id))
     monkeypatch.setattr(agent.threading, "Thread", lambda target, args=(), daemon=True: type(
         "T", (), {"start": lambda self: target(*args)})())
     agent.supervise_once(NOW)            # the death is noticed and counted; the 2 s backoff holds the relaunch
@@ -140,7 +140,7 @@ def test_recover_restarts_only_that_stream_and_keeps_the_stream_intent(ha, tmp_p
     a.persist_desired()
     desired_before = (pathlib.Path(a.dir) / "desired.json").read_text()
     steps = []
-    monkeypatch.setattr(agent, "bring_up", lambda s: steps.append(("bring_up", s.id)))
+    monkeypatch.setattr(agent, "bring_up", lambda s, *a: steps.append(("bring_up", s.id)))
     monkeypatch.setattr(a, "start_output", lambda: steps.append(("start_output", "office")))
     a.ws = object()
     monkeypatch.setattr(agent.threading, "Thread", lambda target, args=(), daemon=True: type(
@@ -157,7 +157,7 @@ def test_recover_restarts_only_that_stream_and_keeps_the_stream_intent(ha, tmp_p
 def test_a_stop_during_a_recover_wins(ha, tmp_path, monkeypatch):
     a = stream(tmp_path, "office", 0)
 
-    def bring_up(s):
+    def bring_up(s, automatic=False):
         s.streaming, s.desired = False, "stopped"                    # the owner pressed Stop meanwhile
     monkeypatch.setattr(agent, "bring_up", bring_up)
     started = []
@@ -241,7 +241,7 @@ def test_monitor_off_blocks_every_automatic_restart_of_that_stream_only(ha, tmp_
     d = stream(tmp_path, "gone", 2, alive=False)
     d.pid, d.cfg["monitor"] = 55, False
     launched = []
-    monkeypatch.setattr(agent, "bring_up_and_stream", lambda s: launched.append(s.id))
+    monkeypatch.setattr(agent, "bring_up_and_stream", lambda s, *a: launched.append(s.id))
     agent.supervise_once(NOW)                                        # supervisor relaunch of a dead OBS
     assert launched == [] and d.hold
     agent.act(b, [watchdog.RESTART_OBS], NOW)                        # radio keeps the normal policy
@@ -283,7 +283,7 @@ def _dead_with_pid(ha, tmp_path, monkeypatch):
     a.pid = 55
     a.cfg = agent.validate_cfg({"id": "office", "page_url": "https://h.test/o", "slot": 0})
     launched = []
-    monkeypatch.setattr(agent, "bring_up_and_stream", lambda s: launched.append(s.id))
+    monkeypatch.setattr(agent, "bring_up_and_stream", lambda s, *a: launched.append(s.id))
     monkeypatch.setattr(agent.threading, "Thread", lambda target, args=(), daemon=True: type(
         "T", (), {"start": lambda self: target(*args)})())
     return a, launched

@@ -27,7 +27,7 @@ def ha(tmp_path, monkeypatch):
     monkeypatch.setattr(agent, "log", lambda *_: None)
     monkeypatch.setattr(agent.time, "sleep", lambda *_: None)
     monkeypatch.setattr(agent.os, "access", lambda *a: True)
-    monkeypatch.setattr(agent, "bring_up_and_stream", lambda s: None)
+    monkeypatch.setattr(agent, "bring_up_and_stream", lambda s, *a: None)
     agent.cfg = cfg
     return agent
 
@@ -181,7 +181,7 @@ def test_autostart_revive_is_held_at_load_under_a_veto_and_intent_is_kept(ha, tm
     assert s2.streaming and s2.hold and s2.block_reason == ledger.STREAM_OFF
     assert os.path.exists(s2.p("desired.json"))
     launched = []
-    monkeypatch.setattr(ha, "bring_up_and_stream", lambda s: launched.append(s.id))
+    monkeypatch.setattr(ha, "bring_up_and_stream", lambda s, *a: launched.append(s.id))
     s2.bound = True
     ha.supervise_once(NOW)
     assert launched == []
@@ -246,7 +246,7 @@ def test_a_cap_hold_survives_a_veto_on_then_off_and_the_ledger_is_unchanged(ha, 
     ha.cfg["auto_restart"] = True
     ha.apply_policy_change(st)
     launched = []
-    ha.bring_up_and_stream = lambda s: launched.append(s.id)
+    ha.bring_up_and_stream = lambda s, *a: launched.append(s.id)
     ha.supervise_once(NOW + 100)
     assert st.hold and launched == [] and ledger_of(st) == stamps
     assert st.block_reason.startswith("restart cap")    # the cause is shown again, not the lifted veto
@@ -261,37 +261,60 @@ def test_a_veto_hold_lifted_is_a_deferred_revive_that_is_not_counted(ha, tmp_pat
     ha.cfg["auto_restart"] = True
     ha.apply_policy_change(st)
     launched = []
-    monkeypatch.setattr(ha, "bring_up_and_stream", lambda s: launched.append(s.id))
+    monkeypatch.setattr(ha, "bring_up_and_stream", lambda s, *a: launched.append(s.id))
     ha.supervise_once(NOW + 100)
     assert launched == ["radio"] and ledger_of(st) == []   # intended: a postponed revive, not a recovery
 
 
-def test_a_veto_cancels_an_automatic_launch_already_waiting_for_the_host_wide_lock(ha, tmp_path, monkeypatch):
+def _real_bring_up_and_stream():
+    src = open(agent.__file__).read()
+    ns = {}
+    exec(compile(src[src.index("def bring_up_and_stream"):src.index("def key_check")], "x", "exec"), agent.__dict__, ns)
+    return ns["bring_up_and_stream"]
+
+
+def _queued_launch(ha, st, automatic, toggles):
     import threading
-    real = agent.__dict__.get("_real_bring_up_and_stream")
-    st = stream(tmp_path, "radio", 0, alive=False)
     started = []
     st.start_obs = lambda: started.append("obs")
     st.start_output = lambda: started.append("output")
-    st.auto_launch = True                       # the supervisor's launch
-    src = open(agent.__file__).read()
-    ns = {}
-    # run the real function (the fixture stubs the module attribute)
-    exec(compile(src[src.index("def bring_up_and_stream"):src.index("def key_check")], "x", "exec"),
-         agent.__dict__, ns)
-    t = None
+    run = _real_bring_up_and_stream()
     with agent.BRINGUP:                          # another stream owns the bring-up lock
-        t = threading.Thread(target=ns["bring_up_and_stream"], args=(st,))
+        t = threading.Thread(target=run, args=(st, automatic))
         t.start()
-        ha.cfg["auto_restart"] = False           # the veto arrives while it waits
+        for v in toggles:                        # policy changes while it waits
+            ha.cfg["auto_restart"] = v
+            ha.apply_policy_change(st)
     t.join(5)
-    assert not t.is_alive() and started == []
+    assert not t.is_alive()
+    return started
+
+
+def test_a_veto_cancels_an_automatic_launch_already_waiting_for_the_host_wide_lock(ha, tmp_path):
+    st = stream(tmp_path, "radio", 0, alive=False)
+    assert _queued_launch(ha, st, True, [False]) == []
     assert st.hold and st.veto_hold and ledger_of(st) == []
+
+
+def test_off_on_off_while_queued_still_aborts_the_automatic_launch(ha, tmp_path):
+    st = stream(tmp_path, "radio", 0, alive=False)
+    assert _queued_launch(ha, st, True, [False, True, False]) == []     # the lift must not make it "explicit"
 
 
 def test_an_explicit_start_is_not_aborted_by_a_veto(ha, tmp_path):
     st = stream(tmp_path, "radio", 0, alive=False)
-    ha.cfg["auto_restart"] = False
-    st.auto_launch = True
-    ha.clear_hold(st)                            # what start_stream does
-    assert st.auto_launch is False
+    started = _queued_launch(ha, st, False, [False])
+    assert started and started[0] == "obs"
+
+
+def test_recover_does_not_start_output_when_a_veto_arrives_during_the_bring_up(ha, tmp_path, monkeypatch):
+    st = stream(tmp_path, "radio", 0, alive=True)
+    st.ws = object()
+
+    def bring_up(s, automatic=False):            # the page is loading; the operator turns recovery off
+        ha.cfg["auto_restart"] = False
+        ha.apply_policy_change(s)
+    monkeypatch.setattr(ha, "bring_up", bring_up)
+    st.alive = lambda: True
+    ha._recover_run(st)
+    assert "start_output" not in st.ran

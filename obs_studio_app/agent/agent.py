@@ -119,7 +119,7 @@ def place_veto_hold(s, why):
 
 
 def clear_hold(s):
-    s.hold, s.veto_hold, s.block_reason, s.auto_launch = False, False, "", False
+    s.hold, s.veto_hold, s.block_reason = False, False, ""
 
 
 def apply_policy_change(s):
@@ -292,16 +292,17 @@ def wait_for_page(s, timeout=None):
     return False
 
 
-def bring_up(s):
+def bring_up(s, automatic=False):
     """Start this stream's OBS (one bring-up at a time host-wide), wait for its
     websocket and make sure the scene exists. Idempotent and blocking: a second
     caller waits for the first and then finds OBS already up."""
     with s.bring_lock:
         try:
             with BRINGUP:
-                # An automatic launch may have waited here behind another stream's bring-up:
+                # ``automatic`` is the launch's origin, fixed when its worker was created (a policy toggle must not
+                # turn a queued automatic launch into an explicit one). It may have waited here behind another stream's bring-up:
                 # recheck the veto now that it is this one's turn (an explicit Start is exempt).
-                if s.auto_launch and veto_reason(s):
+                if automatic and veto_reason(s):
                     note_block(s, veto_reason(s))
                     log("stream %s: automatic launch aborted by a veto" % s.id)
                     return
@@ -414,7 +415,6 @@ def recover_stream(s):
 
 
 def _recover_run(s):
-    s.auto_launch = True
     try:
         if veto_reason(s):          # a veto arrived between the request and this worker
             return
@@ -423,15 +423,16 @@ def _recover_run(s):
         s.wd.note_restart(time.time())
         s.wd.next_restart_at = 0.0
         s.reapply = True
-        bring_up(s)
+        bring_up(s, True)
         if not s.streaming:        # stopped while we were bringing it up: the Stop wins
             s.stop_obs()
+        elif veto_reason(s):       # a veto arrived during the bring-up (e.g. while the page loaded)
+            pass
         elif s.alive() and s.ws is not None:
             s.start_output()
     except Exception as e:  # noqa: BLE001
         s.set_error("recover failed: %s" % e)
     finally:
-        s.auto_launch = False
         s.hold = False
         s.recovering = False
         why = veto_reason(s)
@@ -439,17 +440,14 @@ def _recover_run(s):
             place_veto_hold(s, why)
 
 
-def bring_up_and_stream(s):
-    try:
-        bring_up(s)
-        if s.auto_launch and veto_reason(s):
-            if not s.alive():
-                place_veto_hold(s, veto_reason(s))
-            return
-        if s.streaming and s.alive() and s.ws is not None:
-            s.start_output()
-    finally:
-        s.auto_launch = False
+def bring_up_and_stream(s, automatic=False):
+    bring_up(s, automatic)
+    if automatic and veto_reason(s):
+        if not s.alive():
+            place_veto_hold(s, veto_reason(s))
+        return
+    if s.streaming and s.alive() and s.ws is not None:
+        s.start_output()
 
 
 def key_check(s, nonce):
@@ -928,8 +926,7 @@ def supervise_once(now):
                             s.wd.note_restart(now)
                             s.hold = True     # cap: not relaunched until an explicit Start/recover
                 if s.wd.may_restart(now) and not s.hold:
-                    s.auto_launch = True
-                    threading.Thread(target=bring_up_and_stream, args=(s,), daemon=True).start()
+                    threading.Thread(target=bring_up_and_stream, args=(s, True), daemon=True).start()
         if want and s.alive() and s.bound and not s.bring_lock.locked():
             threading.Thread(target=watch_stream, args=(s,), daemon=True).start()
 
