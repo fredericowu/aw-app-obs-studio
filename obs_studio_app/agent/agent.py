@@ -78,7 +78,10 @@ def veto_reason(s):
 def note_block(s, why):
     if why and s.block_reason != why:
         log("stream %s: automatic action refused: %s" % (s.id, why))
-    s.block_reason = why
+    if why in ledger.VETO_REASONS:
+        show_veto(s, why)
+    else:
+        s.block_reason = why
 
 
 def auto_restart_gate(s, now):
@@ -99,17 +102,41 @@ def auto_restart_gate(s, now):
     return ok, why
 
 
+def show_veto(s, why):
+    """Display a veto reason, but never over the reason of a cap/recover hold: the
+    cause of that hold stays what it was (``policy.veto`` carries the veto)."""
+    if not s.hold or s.veto_hold:
+        s.block_reason = why
+
+
+def place_veto_hold(s, why):
+    """Hold ``s`` because a veto applies. Only a hold placed here is marked as a veto's:
+    a stream already held by the cap (or a recover) keeps that cause, whatever the
+    displayed ``block_reason`` says, so lifting the veto cannot release it."""
+    if not s.hold:
+        s.hold, s.veto_hold = True, True
+    show_veto(s, why)
+
+
+def clear_hold(s):
+    s.hold, s.veto_hold, s.block_reason = False, False, ""
+
+
 def apply_policy_change(s):
     """A flag or the global switch changed: hold what a veto now forbids, and lift
-    ONLY the hold a veto that no longer applies had caused (never a cap hold, and
-    never during a recover)."""
+    ONLY the hold a veto placed (never a cap hold, never during a recover)."""
     why = veto_reason(s)
     if why:
         if not s.alive():          # cancel a relaunch already authorised (restart backoff)
-            s.hold = True
-        s.block_reason = why
-    elif s.block_reason in ledger.VETO_REASONS and not s.recovering:
-        s.hold, s.block_reason = False, ""
+            place_veto_hold(s, why)
+        else:
+            show_veto(s, why)
+    elif s.veto_hold and not s.recovering:
+        # A relaunch after this lift is a deferred revive/relaunch the veto postponed. It is
+        # deliberately not a recovery, so it writes no ledger entry.
+        clear_hold(s)
+    elif s.block_reason in ledger.VETO_REASONS and not s.hold:
+        s.block_reason = ""
 
 
 def stream_policy(s):
@@ -197,7 +224,7 @@ def load_streams():
         s.resume_if_streaming()    # also with no OBS to adopt (reboot): an autostart stream regains its intent
         why = veto_reason(s)
         if s.streaming and not s.alive() and why:
-            s.hold, s.block_reason = True, why   # keep the intent, but do not revive OBS under a veto
+            place_veto_hold(s, why)   # keep the intent, but do not revive OBS under a veto
             log("stream %s: not revived at load: %s" % (sid, why))
         STREAMS[sid] = s
 
@@ -336,7 +363,7 @@ def start_stream(s, body):
             s.refusal = "max_streams (%d) reached" % settings()["max_streams"]
             raise ValueError(s.refusal)
         s.refusal, s.last_error = "", ""
-        s.hold, s.block_reason = False, ""
+        clear_hold(s)
         s.reapply = True      # an explicit start re-applies the session to a running output
         s.streaming, s.takeover, s.server = True, takeover, server
         s.desired = "streaming"
@@ -348,7 +375,7 @@ def start_stream(s, body):
 def stop_stream(s):
     with LOCK:
         s.streaming, s.takeover, s.refusal = False, False, ""
-        s.hold, s.block_reason = False, ""
+        clear_hold(s)
         s.desired = "stopped"
         s.persist_desired()
     try:
@@ -875,9 +902,11 @@ def supervise_once(now):
                         s.wd.note_restart(now)
                         s.note_auto_restart(now)
                     else:
-                        if why not in ledger.VETO_REASONS:
+                        if why in ledger.VETO_REASONS:
+                            place_veto_hold(s, why)
+                        else:
                             s.wd.note_restart(now)
-                        s.hold = True     # not relaunched until an explicit Start/recover
+                            s.hold = True     # cap: not relaunched until an explicit Start/recover
                 if s.wd.may_restart(now) and not s.hold:
                     threading.Thread(target=bring_up_and_stream, args=(s,), daemon=True).start()
         if want and s.alive() and s.bound and not s.bring_lock.locked():

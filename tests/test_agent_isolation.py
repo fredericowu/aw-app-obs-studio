@@ -229,3 +229,38 @@ def test_snapshot_reports_the_enforced_policy(ha, tmp_path):
     assert pol["veto"] == ledger.STREAM_OFF and pol["auto_restart_enforced"] is False
     assert pol["stream_auto_restart"] is False and pol["global_auto_restart"] is True
     assert ha.current_state()["policy"]["auto_restart"] is True
+
+
+def test_a_cap_hold_survives_a_veto_on_then_off_and_the_ledger_is_unchanged(ha, tmp_path):
+    st = stream(tmp_path, "radio", 0, alive=False)
+    st.pid = 55                                         # OBS died on its own
+    for t in (NOW - 30, NOW - 20, NOW - 10):
+        st.note_auto_restart(t)
+    ha.supervise_once(NOW)                              # the cap holds it
+    assert st.hold and not st.veto_hold and st.block_reason.startswith("restart cap")
+    stamps = ledger_of(st)
+    ha.cfg["auto_restart"] = False
+    ha.apply_policy_change(st)
+    ha.supervise_once(NOW + 1)
+    assert st.hold and not st.veto_hold and st.policy_fn()["veto"] == ledger.GLOBAL_OFF
+    ha.cfg["auto_restart"] = True
+    ha.apply_policy_change(st)
+    launched = []
+    ha.bring_up_and_stream = lambda s: launched.append(s.id)
+    ha.supervise_once(NOW + 100)
+    assert st.hold and launched == [] and ledger_of(st) == stamps
+    assert st.block_reason.startswith("restart cap")    # the cause is shown again, not the lifted veto
+
+
+def test_a_veto_hold_lifted_is_a_deferred_revive_that_is_not_counted(ha, tmp_path, monkeypatch):
+    st = stream(tmp_path, "radio", 0, alive=False)
+    st.pid = 55
+    ha.cfg["auto_restart"] = False
+    ha.supervise_once(NOW)
+    assert st.hold and st.veto_hold and ledger_of(st) == []
+    ha.cfg["auto_restart"] = True
+    ha.apply_policy_change(st)
+    launched = []
+    monkeypatch.setattr(ha, "bring_up_and_stream", lambda s: launched.append(s.id))
+    ha.supervise_once(NOW + 100)
+    assert launched == ["radio"] and ledger_of(st) == []   # intended: a postponed revive, not a recovery
