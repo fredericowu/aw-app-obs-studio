@@ -12,7 +12,7 @@ import threading
 from typing import Callable
 from urllib.parse import urlsplit
 
-from .. import host, monitor, registry, remote_host, scope, secrets_client, settings, status, youtube
+from .. import host, monitor, office_feed, registry, remote_host, scope, secrets_client, settings, status, youtube
 
 DEFAULT_RTMP_SERVER = "rtmps://a.rtmps.youtube.com:443/live2"
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
@@ -280,6 +280,11 @@ def _obs_verify(args: dict) -> str:
     out.update(_key_matches_vault(sid, entry, override))
     out["youtube"] = youtube.watch_state(entry.get("youtube_broadcast_id"))
     out["ok"] = bool(out.get("ok") and out.get("key_matches_vault") is True)
+    feed = office_feed.feed_status(sid, entry)
+    if feed is not None:
+        out["office_feed"] = feed
+        if feed["ok"] is False:
+            out["ok"] = False
     return json.dumps(out, indent=2)
 
 
@@ -327,7 +332,10 @@ _VIDEO = {k: {"type": "integer"} for k in registry.VIDEO_KEYS}
 _AUDIO_UP = {
     "audio_upstream": {"type": "string", "description": "Optional https base URL (no path, query or credentials) "
                        "that serves GET /api/apps/dj/* for the page, with its own key. Set together with audio_key_secret."},
-    "audio_key_secret": {"type": "string", "description": "Vault secret NAME of the key sent only to audio_upstream."}}
+    "audio_key_secret": {"type": "string", "description": "Vault secret NAME of the key sent only to audio_upstream."},
+    "office_feed": {"type": "boolean", "description": "Default false. When true the app backend keeps the Office service's hub "
+                    "lease and DJ now-playing fed (PUT /api/hub-feed and /api/dj-feed on the page_url host) while the stream is "
+                    "intended to run. Takes effect live, no stop needed."}}
 
 TOOLS = [
     {

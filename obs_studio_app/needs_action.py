@@ -96,6 +96,9 @@ def from_verify(stream: str, verify: dict) -> list[dict]:
         items.append(_item(f"noaccess-{stream}", stream,
                            f"'{stream}': the page key has no role in The AW Office, so the scene is empty. "
                            "Give the key a role in Settings, The AW Office, access."))
+    feed = verify.get("office_feed") or {}
+    if feed.get("ok") is False:
+        items.append(_item(f"feed-{stream}", stream, f"'{stream}': " + str(feed.get("error") or "the Office feed is dead")))
     if verify.get("key_matches_vault") is False:
         items.append(_item(f"key-{stream}", stream,
                            f"'{stream}': the Mac does not hold the vault's current stream key. "

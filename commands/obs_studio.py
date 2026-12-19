@@ -21,6 +21,7 @@ aw-workspace-cli obs-studio streams add <stream> --page-url URL [--page-key-secr
                                         [--stream-key-secret NAME] [--rtmp-server URL]
                                         [--audio off|page]
                                         [--audio-upstream URL --audio-key-secret NAME]
+                                        [--office-feed]
 aw-workspace-cli obs-studio streams rm <stream>
 aw-workspace-cli obs-studio streams sync-secrets <stream>
 aw-workspace-cli obs-studio bench <stream> [--with a,b] [--seconds N]
@@ -170,6 +171,8 @@ def _streams(rest: list[str]) -> int:
                           ("--rtmp-server", "rtmp_server")):
             if _flag(rest, flag):
                 spec[key] = _flag(rest, flag)
+        if "--office-feed" in rest:
+            spec["office_feed"] = True
         return _show(*_call("POST", "/streams", body=spec))
     print(USAGE)
     return 2
