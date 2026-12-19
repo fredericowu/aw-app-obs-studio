@@ -42,8 +42,17 @@ def from_status(status: dict, shipped_agent_version: int | None) -> list[dict]:
     if isinstance(version, int) and shipped_agent_version and version < shipped_agent_version:
         items.append(_item("agent-old", None, f"The host agent is version {version}, this app ships "
                            f"{shipped_agent_version}.", "install", "Update OBS agent"))
+    pol = status.get("policy") or {}
+    if pol.get("in_sync") is False:
+        items.append(_item("policy-global", None, "The Mac enforces a different global restart policy than the one saved "
+                           f"here (saved {pol.get('saved')}, Mac {pol.get('enforced')}). The monitor pushes it at its "
+                           "next check."))
     for sid, entry in sorted((status.get("streams") or {}).items()):
         st = entry.get("state")
+        rec = entry.get("recovery") or {}
+        if entry.get("registered") and rec.get("in_sync") is False:
+            items.append(_item(f"policy-{sid}", sid, f"'{sid}': the Mac enforces {rec.get('enforced')} but "
+                               f"{rec.get('saved')} is saved. Reconcile pushes the saved flags.", "reconcile", "Reconcile"))
         if st == "missing_on_host":
             items.append(_item(f"reconcile-{sid}", sid, f"'{sid}' is registered here but the Mac has no such stream.",
                                "reconcile", "Reconcile"))

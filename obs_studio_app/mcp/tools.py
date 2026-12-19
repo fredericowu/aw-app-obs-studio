@@ -40,6 +40,11 @@ def _reg() -> registry.Registry:
     return registry.Registry()
 
 
+def _policy() -> dict:
+    cfg = settings.resolve(current_config())
+    return {"auto_restart": cfg["auto_restart"], "restart_cap_per_hour": cfg["restart_cap_per_hour"]}
+
+
 def _max_streams() -> int:
     return settings.resolve(current_config())["max_streams"]
 
@@ -57,6 +62,7 @@ def _known_stream(args: dict) -> str:
 def _obs_status(args: dict) -> str:
     out = status.obs_status(current_config(), _override(args))
     out = status.with_streams(out, _reg().list())
+    out["policy"] = status.global_policy_view(out, settings.resolve(current_config()))
     if args.get("stream"):
         sid = _stream_arg(args)
         entry = (out.get("streams") or {}).get(sid)
@@ -98,7 +104,7 @@ def _obs_stream_add(args: dict) -> str:
     spec = {k: v for k, v in args.items() if k != "remote_host_id"}
     entry = _reg().add(spec, _max_streams())
     try:
-        host.stream_put(entry, _max_streams(), _override(args))
+        host.stream_put(entry, _max_streams(), _override(args), _policy())
     except Exception:
         _reg().remove(entry["id"])  # nothing half-registered on a failed push
         raise
@@ -116,7 +122,7 @@ def _obs_stream_reconcile(args: dict) -> str:
     stream reported ``missing_on_host``) and re-sync its page key."""
     sid = _known_stream(args)
     entry = _reg().get(sid)
-    host.stream_put(entry, _max_streams(), _override(args))
+    host.stream_put(entry, _max_streams(), _override(args), _policy())
     result: dict = {"stream": entry}
     try:
         result.update(_sync_page_key(sid, entry, _override(args)))
@@ -238,7 +244,7 @@ def _obs_stream_update(args: dict) -> str:
     with _update_lock(sid):  # registry write, Mac push and rollback are one step per stream
         old, new = _reg().update(sid, changes)
         try:
-            host.stream_put(new, _max_streams(), _override(args))
+            host.stream_put(new, _max_streams(), _override(args), _policy())
         except Exception:
             _reg().restore(sid, old)  # nothing half-edited on a refused push
             raise
@@ -294,6 +300,7 @@ def _obs_monitor_status(args: dict) -> str:
     cfg = settings.resolve(current_config())
     state = monitor.load_state()
     out = {"enabled": True, "interval_s": cfg["monitor_interval_s"], "auto_restart": cfg["auto_restart"],
+           "policy": state.get("policy"),
            "restart_cap_per_hour": cfg["restart_cap_per_hour"], "checked_at": state.get("checked_at"),
            "last_run": state.get("last_run"), "streams": state.get("streams") or {},
            "host_alerts": [k for k in state.get("reported", [])]}
@@ -372,19 +379,20 @@ TOOLS = [
             "audio": {"type": "string", "enum": ["off", "page"]},
             "autostart": {"type": "boolean"},
             "monitor": {"type": "boolean", "description": "Health monitor and automatic restarts for this stream (default true). false: never checked, alerted or restarted by the monitor or the Mac watchdog."},
+            "auto_restart": {"type": "boolean", "description": "Automatic restarts for this stream (default true). false: still verified and alerted every check, but NEVER restarted by the monitor, the Mac watchdog, a relaunch of a dead OBS or an autostart revive. Needs agent 7."},
             **_VIDEO, **_HOST_PROP}},
     },
     {
         "name": "obs_stream_update",
         "description": "Edit a registered stream (page_url, audio, autostart, rtmp_server, secret NAMES, "
-                       "youtube_broadcast_id, video settings, monitor). id and slot never change. Everything but "
-                       "monitor is refused while the stream runs (stop it first); monitor (per-stream health "
-                       "monitor and auto-restart opt-out) changes live; the registry is rolled back if the Mac refuses. Secret "
+                       "youtube_broadcast_id, video settings, monitor, auto_restart). id and slot never change. Everything but "
+                       "monitor and auto_restart is refused while the stream runs (stop it first); those two "
+                       "(per-stream opt-outs) change live; auto_restart=false needs agent 7 and is refused before the push otherwise; the registry is rolled back if the Mac refuses. Secret "
                        "NAMES only, never a key value. Empty string clears an optional field.",
         "inputSchema": {"type": "object", "required": ["stream"], "properties": {
             "stream": _STREAM,
             "page_url": {"type": "string"}, "audio": {"type": "string", "enum": ["off", "page"]},
-            "autostart": {"type": "boolean"}, "monitor": {"type": "boolean"}, "rtmp_server": {"type": "string"},
+            "autostart": {"type": "boolean"}, "monitor": {"type": "boolean"}, "auto_restart": {"type": "boolean"}, "rtmp_server": {"type": "string"},
             "page_key_secret": {"type": "string"}, "stream_key_secret": {"type": "string"}, **_AUDIO_UP,
             "youtube_broadcast_id": {"type": "string"}, **_VIDEO, **_HOST_PROP}},
     },

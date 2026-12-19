@@ -81,7 +81,7 @@ def test_stale_agent_data_is_not_passed_through(monkeypatch):
 @pytest.fixture
 def fake_host(monkeypatch):
     calls = []
-    monkeypatch.setattr(host, "stream_put", lambda spec, mx, ho=None: calls.append(("put", spec["id"], mx)))
+    monkeypatch.setattr(host, "stream_put", lambda spec, mx, ho=None, pol=None: calls.append(("put", spec["id"], mx)))
     monkeypatch.setattr(host, "stream_delete", lambda sid, ho=None: calls.append(("del", sid)))
     monkeypatch.setattr(host, "sync_page_key", lambda sid, val, ho=None: calls.append(("key", sid, len(val))))
     monkeypatch.setattr(secrets_client, "fetch_secret", lambda name, reason: "K" * 40)

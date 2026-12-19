@@ -140,6 +140,14 @@ def decide(facts: dict, state: dict, now: float, cfg: dict) -> tuple[dict, list]
         ss = streams.setdefault(sid, {})
         if not f.get("registered"):
             continue
+        pol = state.setdefault("policy_reported", [])
+        if f.get("in_sync") is False:             # saved flags and what the Mac enforces disagree: say so once
+            if sid not in pol:
+                pol.append(sid)
+                actions.append({"type": "alert", "text": "OBS stream '%s': the Mac enforces a different recovery policy than the one "
+                                "saved (%s). Reconcile it in Settings." % (sid, str(f.get("policy_note") or "see Needs action")[:160])})
+        elif sid in pol:
+            pol.remove(sid)
         if f.get("monitor") is False:            # opted out per stream: never verified, alerted or restarted
             streams[sid] = {"last_checked": now, "monitor": False}
             continue
@@ -152,6 +160,11 @@ def decide(facts: dict, state: dict, now: float, cfg: dict) -> tuple[dict, list]
             continue
         ss["intent"] = True
         ss["last_checked"] = now
+        if ss.get("excluded") and not f.get("excluded"):
+            # the exclusion was lifted: forget only what it caused, so the next failure is judged afresh
+            ss["episode"] = None
+            ss["reported"] = [k for k in ss.get("reported", []) if k != "excluded_failed"]
+        ss["excluded"] = bool(f.get("excluded"))
         if old_agent:
             actions += _alert(ss, "old_agent", "OBS stream '%s': agent out of date, so it cannot be recovered "
                               "automatically. Install / Update OBS in Settings." % sid)
@@ -174,12 +187,16 @@ def decide(facts: dict, state: dict, now: float, cfg: dict) -> tuple[dict, list]
         if v2 is None or assess(v2, ss, interval)["kind"] != "restartable":
             ss["suspect"] = found["code"]
             continue
+        if f.get("excluded"):                    # verified and alerted, never restarted
+            actions += _alert(ss, "excluded_failed", "OBS stream '%s' is unhealthy (%s). Auto-restart is off for it, "
+                              "so nothing was restarted: it needs a person." % (sid, found["reason"]))
+            continue
         ep = ss.get("episode") or {"attempts": 0, "last_attempt_at": 0.0, "failed": False, "reason": found["reason"]}
         ss["episode"] = ep
         ep["reason"] = found["reason"]
         if ep["failed"]:
             continue
-        blocked = f.get("auto_restart_blocked") or ""
+        blocked = f.get("veto") or f.get("auto_restart_blocked") or ""
         if not cfg.get("auto_restart", True):
             blocked = "auto-restart is off"
         elif not blocked and int(f.get("restarts_last_hour") or 0) >= cap:
@@ -267,12 +284,16 @@ def gather(cfg: dict, config: dict, sleep=time.sleep, state: dict | None = None)
     stream the Mac says is intended to run."""
     reg = registry.Registry().list()
     st = status.with_streams(status.obs_status(config), reg)
-    facts = {"host_state": st.get("state"), "host_error": st.get("error"), "agent_version": st.get("agent_version"),
+    facts = {"agent_policy": st.get("agent_policy"), "host_state": st.get("state"), "host_error": st.get("error"), "agent_version": st.get("agent_version"),
              "shipped_agent_version": host.shipped_agent_version(), "streams": {}}
     for sid, entry in (st.get("streams") or {}).items():
         f = {"registered": bool(entry.get("registered")), "autostart": bool((reg.get(sid) or {}).get("autostart")),
              "monitor": (reg.get(sid) or {}).get("monitor", True) is not False,
              "state": entry.get("state"),
+             "excluded": (reg.get(sid) or {}).get("auto_restart", True) is False,
+             "veto": ((entry.get("recovery") or {}).get("veto")) or "",
+             "in_sync": (entry.get("recovery") or {}).get("in_sync"),
+             "policy_note": "saved %s, Mac %s" % ((entry.get("recovery") or {}).get("saved"), (entry.get("recovery") or {}).get("enforced")),
              "intended": (entry["intended"] if entry.get("intended") is not None else entry.get("streaming")) is True,
              "restarts_last_hour": entry.get("restarts_last_hour") or 0,
              "auto_restart_blocked": entry.get("auto_restart_blocked") or "", "error": entry.get("error")}
@@ -295,15 +316,28 @@ def run_once(config: dict, now: float | None = None, sleep=time.sleep) -> dict:
     cfg = settings.resolve(config)
     state = load_state()
     facts = gather(cfg, config, sleep, state)
-    pushed = state.get("pushed") or {}
-    want = {"auto_restart": cfg["auto_restart"], "restart_cap_per_hour": cfg["restart_cap_per_hour"],
-            "agent_version": facts.get("agent_version"), "remote_host_id": cfg["remote_host_id"]}
-    if facts["host_state"] not in HOST_SKIP and pushed != want and facts.get("agent_version"):
+    want = {"auto_restart": cfg["auto_restart"], "restart_cap_per_hour": cfg["restart_cap_per_hour"]}
+    mac = facts.get("agent_policy")
+    state["policy"] = {"saved": want, "enforced": mac, "in_sync": (mac == want) if isinstance(mac, dict) else None}
+    # compare with what the MAC reports, not with a cache of what was pushed: a Mac that lost
+    # agent.json, was reinstalled or never took the push is caught on the next check
+    if mac == want:
+        state["policy_push_alerted"] = False     # delivered by whatever means: a later failure alerts afresh
+    if facts["host_state"] not in HOST_SKIP and facts.get("agent_version") and mac != want:
         try:
-            host.agent_settings(cfg["auto_restart"], cfg["restart_cap_per_hour"])
-            state["pushed"] = want
-        except host.AgentError as exc:
+            echo = host.agent_settings(cfg["auto_restart"], cfg["restart_cap_per_hour"]) or {}
+            applied = {"auto_restart": echo.get("auto_restart"), "restart_cap_per_hour": echo.get("restart_cap_per_hour")}
+            state["policy"]["enforced"] = applied      # what the Mac answered, not what was asked
+            state["policy"]["in_sync"] = applied == want
+            state["policy_push_alerted"] = False
+        except (host.AgentError, remote_host.HostOffline, remote_host.HostCommandFailed,
+                remote_host.HostNotFound, remote_host.NotConfigured) as exc:
             log.warning("obs monitor: could not push the restart policy: %s", exc)
+            if not cfg["auto_restart"] and not state.get("policy_push_alerted"):
+                # a RESTRICTIVE policy that cannot be delivered is a risk (the Mac may restart): say so once
+                state["policy_push_alerted"] = True
+                facts.setdefault("_alerts", []).append(
+                    "OBS: auto-restart is off here but the Mac could not be told (%s). It may still restart streams." % str(exc)[:140])
     state, actions = decide(facts, state, now, cfg)
     refused = set()
     for act in list(actions):
@@ -316,6 +350,7 @@ def run_once(config: dict, now: float | None = None, sleep=time.sleep) -> dict:
                 actions += [{"type": "alert", "text": m["text"]} for m in more]
     # a recover the Mac refused was never started: its "restarting it" notice is not sent
     actions = [a for a in actions if not (a["type"] == "alert" and a.get("for_recover") in refused)]
+    actions += [{"type": "alert", "text": t} for t in facts.get("_alerts", [])]
     sent = [send_telegram(a["text"]) for a in actions if a["type"] == "alert"]
     state["last_run"] = {"at": now, "actions": [dict(a) for a in actions], "alerts_sent": sent}
     save_state(state)
