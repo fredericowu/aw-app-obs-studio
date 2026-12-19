@@ -264,3 +264,34 @@ def test_a_veto_hold_lifted_is_a_deferred_revive_that_is_not_counted(ha, tmp_pat
     monkeypatch.setattr(ha, "bring_up_and_stream", lambda s: launched.append(s.id))
     ha.supervise_once(NOW + 100)
     assert launched == ["radio"] and ledger_of(st) == []   # intended: a postponed revive, not a recovery
+
+
+def test_a_veto_cancels_an_automatic_launch_already_waiting_for_the_host_wide_lock(ha, tmp_path, monkeypatch):
+    import threading
+    real = agent.__dict__.get("_real_bring_up_and_stream")
+    st = stream(tmp_path, "radio", 0, alive=False)
+    started = []
+    st.start_obs = lambda: started.append("obs")
+    st.start_output = lambda: started.append("output")
+    st.auto_launch = True                       # the supervisor's launch
+    src = open(agent.__file__).read()
+    ns = {}
+    # run the real function (the fixture stubs the module attribute)
+    exec(compile(src[src.index("def bring_up_and_stream"):src.index("def key_check")], "x", "exec"),
+         agent.__dict__, ns)
+    t = None
+    with agent.BRINGUP:                          # another stream owns the bring-up lock
+        t = threading.Thread(target=ns["bring_up_and_stream"], args=(st,))
+        t.start()
+        ha.cfg["auto_restart"] = False           # the veto arrives while it waits
+    t.join(5)
+    assert not t.is_alive() and started == []
+    assert st.hold and st.veto_hold and ledger_of(st) == []
+
+
+def test_an_explicit_start_is_not_aborted_by_a_veto(ha, tmp_path):
+    st = stream(tmp_path, "radio", 0, alive=False)
+    ha.cfg["auto_restart"] = False
+    st.auto_launch = True
+    ha.clear_hold(st)                            # what start_stream does
+    assert st.auto_launch is False
