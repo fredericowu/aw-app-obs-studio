@@ -233,7 +233,7 @@ def host_agent(tmp_path, monkeypatch):
     monkeypatch.setattr(agent, "STREAMS", {})
     monkeypatch.setitem(agent.HOST, "bench", None)
     monkeypatch.setattr(agent, "settings", lambda: {"max_streams": 2, "auto_restart": True, "restart_cap_per_hour": 3})
-    monkeypatch.setattr(agent, "bring_up_and_stream", lambda s: None)
+    monkeypatch.setattr(agent, "bring_up_and_stream", lambda s, *a: None)
     return agent
 
 
