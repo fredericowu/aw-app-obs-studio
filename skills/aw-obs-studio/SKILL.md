@@ -158,6 +158,14 @@ the page key. The two keys never cross. Other methods under the prefix get 405. 
 on audio paths only. `obs_verify` `audio` names the audio key on a 401/403 (`audio_key_rejected_paths`,
 `audio_key_blocked_paths`) or a missing key. See `docs/runbooks/add-a-stream.md`.
 
+## Office feed (`office_feed`, default off)
+
+Per-stream bool. When true, a 30 s leader-leased task in the app backend (`office_feed.py`) PUTs
+`/api/hub-feed` (empty) and `/api/dj-feed` (DJ now-playing from loopback) to the `page_url` host with the
+workspace identity token (read per send, never stored/logged/sent to the Mac) for each stream the Mac says
+is intended to run. Failure backs off to 60 s; a dead feed fails `obs_verify` (`office_feed` section), shows
+in needs-action and alerts once. Live proof against the real service belongs to the cutover.
+
 ## Scoped keys and ensure-scope
 
 Streams read their page through a read-only scoped key (`office-live-read`,
