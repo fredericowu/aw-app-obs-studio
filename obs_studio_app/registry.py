@@ -19,7 +19,7 @@ SECRET_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,80}$")
 MAX_SLOTS = 8
 VIDEO_KEYS = ("width", "height", "fps", "bitrate_kbps")
 EDITABLE = ("page_url", "audio", "autostart", "monitor", "rtmp_server", "page_key_secret", "stream_key_secret",
-            "youtube_broadcast_id", "audio_upstream", "audio_key_secret") + VIDEO_KEYS
+            "youtube_broadcast_id", "audio_upstream", "audio_key_secret", "office_feed") + VIDEO_KEYS
 
 
 class RegistryError(ValueError):
@@ -85,6 +85,11 @@ def _clean(spec: dict) -> dict:
             if key.endswith("_secret") and not SECRET_NAME_RE.match(str(value)):
                 raise RegistryError(f"{key} must be a vault secret NAME, not a value")
             entry[key] = str(value)
+    feed = spec.get("office_feed", False)
+    if feed is not None and not isinstance(feed, bool):
+        raise RegistryError("office_feed must be true or false")
+    if feed:
+        entry["office_feed"] = True
     up, name = spec.get("audio_upstream"), spec.get("audio_key_secret")
     if bool(up) != bool(name):
         raise RegistryError("audio_upstream and audio_key_secret are set together or not at all")

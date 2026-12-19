@@ -282,6 +282,8 @@ function streamCard(sid, s) {
   const audio = el('select'); audio.dataset.k = sid + ':audio';
   ['page', 'off'].forEach(x => { const o = el('option', '', x); o.value = x; if ((spec.audio || 'off') === x) o.selected = true; audio.appendChild(o); }); wa.appendChild(audio); grid.appendChild(wa);
   c.appendChild(grid);
+  const feed = el('input'); feed.type = 'checkbox'; feed.checked = !!spec.office_feed; feed.dataset.k = sid + ':office_feed';
+  const fl = el('label'); fl.appendChild(feed); fl.appendChild(document.createTextNode(' Office feed (keep the Office hub and DJ now-playing fed; live, no stop needed)')); c.appendChild(fl);
   const auto = el('input'); auto.type = 'checkbox'; auto.checked = !!spec.autostart; auto.dataset.k = sid + ':autostart';
   const al = el('label'); al.appendChild(auto); al.appendChild(document.createTextNode(' autostart')); c.appendChild(al);
   const ks = secretState(spec.stream_key_secret);
@@ -296,7 +298,7 @@ function streamCard(sid, s) {
   save.onclick = async () => {
     const body = {page_url: url.value.trim(), audio: audio.value, autostart: auto.checked, rtmp_server: rtmp.value.trim(),
       stream_key_secret: keyname.value.trim(), page_key_secret: pagekey.value.trim(),
-      audio_upstream: audioup.value.trim(), audio_key_secret: audiokey.value.trim(), youtube_broadcast_id: yt.value.trim()};
+      office_feed: feed.checked, audio_upstream: audioup.value.trim(), audio_key_secret: audiokey.value.trim(), youtube_broadcast_id: yt.value.trim()};
     say('saving...', ''); const r = await call('PATCH', API + '/streams/' + encodeURIComponent(sid), body);
     say(r.ok ? 'Saved.' : 'FAILED: ' + errText(r.data, r.status, 'save'), r.ok ? 'ok' : 'bad'); refresh();
   };

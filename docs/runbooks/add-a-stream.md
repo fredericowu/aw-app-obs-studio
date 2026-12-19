@@ -124,6 +124,23 @@ The Office service host does not serve `/api/apps/dj/*`, but the page asks for i
 - Changing either field needs the stream stopped, and an agent older than v6 refuses the update
   (Install / Update OBS in Settings first).
 
+### Office feed (`office_feed`, default off)
+
+A page on the Office service host with only a machine viewer (OBS) shows an idle office and no DJ,
+because the service holds no platform credential and its DJ state is pushed. With `office_feed: true`
+the app backend (next to the monitor, every 30 s, 60 s after a failure) sends, for each stream the Mac
+says is intended to run, to the scheme and host of `page_url`:
+
+- `PUT /api/hub-feed` with an empty body (the service holds the hub lease about 90 s);
+- `PUT /api/dj-feed` with `{"v":1,"state":"on_air|standby|offline","entries":[...]}` read from this
+  workspace's DJ app on loopback (no `now`: the service stamps it).
+
+Both carry the workspace identity token from the runners app config, read per send, never stored, logged
+or sent to the Mac. `PUT /api/hub-feed` is defined by the aw-office slice 3 card; until that is deployed the
+feed reports `hub-feed answered HTTP 404`. A dead feed (2 failed rounds, or no success for 120 s) makes
+`obs_verify` not ok with an `office_feed` section, raises a needs-action item and sends one alert. Toggling
+`office_feed` takes effect live (no stop needed); the intended-to-run answer from the Mac is reused for 60 s.
+
 ### What survives what (sound=1 on the office stream)
 
 | Piece | Lives in | Survives |
