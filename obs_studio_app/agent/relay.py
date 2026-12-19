@@ -62,6 +62,8 @@ class Stats:
         self.audio_up = []         # (ts, status) of audio upstream answers (never the page layer)
         self.audio_denied = []     # (ts, path, status) of audio upstream 401/403
         self.audio_error = ""
+        self.refused = {}          # path -> status: a refusal stays EVIDENCE until that path succeeds or OBS restarts
+        self.audio_refused = {}
         self.last_ok = 0.0
         self.ok_total = 0          # successful upstream requests since the page was (re)loaded
         self.last_error = ""
@@ -71,10 +73,16 @@ class Stats:
         with self.lock:
             self.reports, self.upstream, self.denied = [], [], []
             self.audio_up, self.audio_denied, self.audio_error = [], [], ""
+            self.refused, self.audio_refused = {}, {}
             self.renderer, self.page_errors, self.last_ok, self.last_error = "", 0, 0.0, ""
             self.conn_state = ""
             self.ok_total = 0
             self.last_ping = 0.0
+
+    def clear_refusals(self):
+        """OBS (re)started: what was refused before is no longer evidence about this run."""
+        with self.lock:
+            self.refused, self.audio_refused = {}, {}
 
     def record_report(self, fps, renderer, errors, conn=""):
         with self.lock:
@@ -95,6 +103,10 @@ class Stats:
             self.upstream = [u for u in self.upstream if now - u[0] < 120]
             if status in (401, 403):
                 self.denied.append((now, str(path)[:80], status))
+                if path:
+                    self.refused[str(path)[:80]] = status
+            elif 200 <= status < 400 and path:
+                self.refused.pop(str(path)[:80], None)
             self.denied = [d for d in self.denied if now - d[0] < 120][-50:]
             if 200 <= status < 400:
                 self.last_ok = now
@@ -111,6 +123,10 @@ class Stats:
             self.audio_up = [u for u in self.audio_up if now - u[0] < 120]
             if status in (401, 403):
                 self.audio_denied.append((now, str(path)[:80], status))
+                if path:
+                    self.audio_refused[str(path)[:80]] = status
+            elif 200 <= status < 400 and path:
+                self.audio_refused.pop(str(path)[:80], None)
             self.audio_denied = [d for d in self.audio_denied if now - d[0] < 120][-50:]
             if not 200 <= status < 400:
                 self.audio_error = error or ("audio upstream %s" % status)
@@ -131,12 +147,16 @@ class Stats:
                 "upstream_ok_total": self.ok_total,
                 "upstream_ok": sum(1 for s in ups if 200 <= s < 400),
                 "upstream_bad": sum(1 for s in ups if not 200 <= s < 400),
-                "denied_paths": sorted({p for t, p, c in self.denied if now - t <= 120.0 and p and c == 403}),
-                "rejected_paths": sorted({p for t, p, c in self.denied if now - t <= 120.0 and p and c == 401}),
+                "denied_paths": sorted({p for t, p, c in self.denied if now - t <= 120.0 and p and c == 403}
+                                       | {p for p, c in self.refused.items() if c == 403}),
+                "rejected_paths": sorted({p for t, p, c in self.denied if now - t <= 120.0 and p and c == 401}
+                                         | {p for p, c in self.refused.items() if c == 401}),
                 "audio_upstream_ok": sum(1 for t, c in self.audio_up if now - t <= window and 200 <= c < 400),
                 "audio_upstream_bad": sum(1 for t, c in self.audio_up if now - t <= window and not 200 <= c < 400),
-                "audio_denied_paths": sorted({p for t, p, c in self.audio_denied if now - t <= 120.0 and p and c == 403}),
-                "audio_rejected_paths": sorted({p for t, p, c in self.audio_denied if now - t <= 120.0 and p and c == 401}),
+                "audio_denied_paths": sorted({p for t, p, c in self.audio_denied if now - t <= 120.0 and p and c == 403}
+                                             | {p for p, c in self.audio_refused.items() if c == 403}),
+                "audio_rejected_paths": sorted({p for t, p, c in self.audio_denied if now - t <= 120.0 and p and c == 401}
+                                               | {p for p, c in self.audio_refused.items() if c == 401}),
                 "audio_last_error": self.audio_error,
                 "last_ok_age_s": round(now - self.last_ok, 1) if self.last_ok else None,
                 "last_error": self.last_error,
