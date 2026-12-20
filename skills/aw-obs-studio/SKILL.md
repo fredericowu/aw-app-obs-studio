@@ -1,6 +1,6 @@
 ---
 name: aw-obs-studio
-description: Run, check and troubleshoot GPU-rendered YouTube live streams from OBS Studio on the linked Mac (obs_* tools, one isolated OBS per stream, currently office and radio). Use for "is the stream up", start/stop/verify a stream, add a stream, change a stream's page URL, fix silent or still video, scoped page keys (ensure-scope), or the cutover. Read BEFORE calling obs_start: it can take over a live broadcast.
+description: "Run, check and troubleshoot GPU-rendered YouTube live streams from OBS Studio on the linked Mac (obs_* tools, one isolated OBS per stream, currently office and radio). Use for \"is the stream up\", start/stop/verify a stream, add a stream, change a stream's page URL, fix silent or still video, scoped page keys (ensure-scope), or the cutover. Read BEFORE calling obs_start: it can take over a live broadcast."
 ---
 
 # aw-obs-studio: OBS streams on the linked Mac
