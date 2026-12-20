@@ -244,11 +244,12 @@ def _obs_stream_update(args: dict) -> str:
     with _update_lock(sid):  # registry write, Mac push and rollback are one step per stream
         old, new = _reg().update(sid, changes)
         try:
-            host.stream_put(new, _max_streams(), _override(args), _policy())
+            put = host.stream_put(new, _max_streams(), _override(args), _policy())
         except Exception:
             _reg().restore(sid, old)  # nothing half-edited on a refused push
             raise
-    return json.dumps({"stream": new}, indent=2)
+    # ``enforced`` is the Mac's own echo of the recovery policy it now applies to this stream
+    return json.dumps({"stream": new, "enforced": ((put or {}).get("stream") or {}).get("policy")}, indent=2)
 
 
 def _obs_stop(args: dict) -> str:

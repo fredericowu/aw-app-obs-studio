@@ -89,7 +89,17 @@ reconcile, re-sync secrets) and plain text where there is no button.
 
 ## Health monitor
 
-**Per-stream opt-out:** `monitor=false` on a stream (registry field, `obs_stream_update`, per-row checkbox in Settings; default true) means the monitor never verifies, alerts or recovers it AND the Mac agent (v5+) refuses every automatic OBS restart of it (watchdog, supervisor relaunch, `/recover`). An agent older than v5 cannot honor it: the update is refused with "agent out of date" and rolled back. Global `auto_restart=false` still stops all streams.
+**Per-stream recovery policy (agent 7+, three modes):**
+`monitor=true, auto_restart=true` (default) is watched and restarted; `monitor=true, auto_restart=false` is
+verified and alerted every check but NEVER restarted by anything automatic (monitor, watchdog's four actions,
+a relaunch of a dead OBS, the autostart revive after an agent or Mac restart, `/recover`); `monitor=false` is
+silent (not watched, not alerted). Set it with `obs_stream_update stream=<id> auto_restart=false`, which is
+refused BEFORE the push on an agent older than 7 and rolled back. Omitting a flag keeps the stored value.
+The Mac agent is the single authority: read `policy.veto` and `recovery.enforced` in `obs_status` (the veto
+leads: a held dead stream still reads `starting` or `retrying`), and `recovery.in_sync`. An agent with no
+policy delivered vetoes everything until the app pushes it. Runbook: `docs/runbooks/recovery-isolation.md`.
+
+**Per-stream opt-out (older wording):** `monitor=false` on a stream (registry field, `obs_stream_update`, per-row checkbox in Settings; default true) means the monitor never verifies, alerts or recovers it AND the Mac agent (v5+) refuses every automatic OBS restart of it (watchdog, supervisor relaunch, `/recover`). An agent older than v5 cannot honor it: the update is refused with "agent out of date" and rolled back. Global `auto_restart=false` still stops all streams.
 
 One recurring check (every `monitor_interval_s`, default 120; leader-leased in the app
 process) over every registered stream; a stream added later is picked up on the next

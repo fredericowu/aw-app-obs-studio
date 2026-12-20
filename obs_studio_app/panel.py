@@ -87,7 +87,7 @@ button.armed{background:var(--bad);color:#fff;border-color:var(--bad)}button:dis
   <label>Restarts per hour <input type="number" id="m-cap" min="0" max="20" style="width:70px"></label>
   <button id="m-save">Save monitor settings</button></div>
   <div class="msg" id="m-msg"></div>
-  <div class="msg mut">Each check verifies every stream the Mac has been told to run, restarts only that stream when it is confirmed unhealthy (once, then once more after one interval), and then stops and reports. A stream you stopped is never restarted. Off: failures are reported, nothing is restarted.</div>
+  <div class="msg mut">Each check verifies every stream the Mac has been told to run, restarts only that stream when it is confirmed unhealthy (once, then once more after one interval), and then stops and reports. A stream you stopped is never restarted. Off: failures are reported, nothing is restarted. Per stream, Recovery can also be "alert, never auto-restart": it is still verified and alerted every check, but nothing automatic touches its OBS.</div>
 </div>
 
 <script>
@@ -258,17 +258,32 @@ function streamCard(sid, s) {
     const ep = mon.episode;
     c.appendChild(el('div', 'msg ' + (ep.failed ? 'bad' : ''), 'Monitor: ' + (ep.failed ? 'gave up after ' + ep.attempts + ' restart(s). ' : 'restarted ' + ep.attempts + ' time(s) so far. ') + (ep.reason || '')));
   } else if (mon && mon.intent === false) c.appendChild(el('div', 'msg mut', 'Monitor: not watching (stopped on purpose).'));
-  const monOn = spec.monitor !== false;
-  const monRow = el('div', 'row'); const monBox = el('input'); monBox.type = 'checkbox'; monBox.checked = monOn; monBox.dataset.k = sid + ':monitor';
-  const monLab = el('label'); monLab.appendChild(monBox); monLab.appendChild(document.createTextNode(' Monitor and auto-restart this stream')); monRow.appendChild(monLab);
-  monBox.onchange = async () => {
-    monBox.disabled = true;
-    const r = await call('PATCH', API + '/streams/' + encodeURIComponent(sid), {monitor: monBox.checked});
-    notes[sid] = {t: r.ok ? 'Monitor ' + (monBox.checked ? 'on' : 'off') + ' for ' + sid + '.' : 'FAILED: ' + errText(r.data, r.status, 'save'), k: r.ok ? 'ok' : 'bad'};
+  const monMode = spec.monitor === false ? 'off' : (spec.auto_restart === false ? 'alert' : 'on');
+  const monRow = el('div', 'row'); const monSel = el('select'); monSel.dataset.k = sid + ':recovery';
+  [['on', 'Monitor and auto-restart'], ['alert', 'Monitor and alert, never auto-restart'], ['off', 'Not monitored (silent)']].forEach(([v, label]) => {
+    const o = el('option', '', label); o.value = v; if (v === monMode) o.selected = true; monSel.appendChild(o); });
+  const monLab = el('label', '', 'Recovery '); monLab.appendChild(monSel); monRow.appendChild(monLab);
+  monSel.onchange = async () => {
+    monSel.disabled = true;
+    const v = monSel.value, body = {monitor: v !== 'off', auto_restart: v === 'on' || v === 'off'};
+    const r = await call('PATCH', API + '/streams/' + encodeURIComponent(sid), body);
+    const mac = r.ok && r.data && r.data.result && r.data.result.enforced;
+    const echoed = mac && mac.monitor === body.monitor && mac.stream_auto_restart === body.auto_restart;
+    notes[sid] = r.ok
+      ? (echoed ? {t: 'Saved, and the Mac confirms it enforces this for ' + sid + '.', k: 'ok'}
+                : {t: 'Saved here, but the Mac did not confirm it: do not rely on it until the line below says so.', k: 'bad'})
+      : {t: 'FAILED: ' + errText(r.data, r.status, 'save'), k: 'bad'};
     refresh();
   };
   c.appendChild(monRow);
-  if (!monOn) c.appendChild(el('div', 'msg mut', 'Monitor off: never checked, alerted or restarted automatically (also not by the Mac watchdog).'));
+  const rec = s.recovery;     // what the Mac enforces; the veto leads, because a held stream still reads starting/retrying
+  if (!rec || !rec.enforced) c.appendChild(el('div', 'msg mut', 'Effective on the Mac: unknown (no agent data).'));
+  else {
+    const e = rec.enforced;
+    const eff = !e.monitor ? 'not monitored, never restarted automatically'
+      : (rec.veto ? 'NOT restarted automatically: ' + rec.veto : 'monitored, restarts allowed');
+    c.appendChild(el('div', 'msg ' + (rec.in_sync === false || rec.veto ? 'bad' : 'mut'), 'Effective on the Mac: ' + eff + (rec.in_sync === false ? ' (differs from what is saved: Reconcile)' : '') + '.'));
+  }
   const grid = el('div', 'grid');
   const [w1, url] = field(sid, 'page_url', 'Page URL', spec.page_url);
   const [w2, yt] = field(sid, 'youtube_broadcast_id', 'YouTube broadcast id', spec.youtube_broadcast_id);
@@ -383,8 +398,29 @@ $('m-save').onclick = async () => {
   const m = $('m-msg');
   const cfg = {monitor_interval_s: parseInt($('m-int').value, 10), auto_restart: $('m-auto').checked, restart_cap_per_hour: parseInt($('m-cap').value, 10)};
   if (!(cfg.monitor_interval_s >= 30) || !(cfg.restart_cap_per_hour >= 0)) { msg(m, 'Interval must be at least 30 s and the cap 0 or more.', 'bad'); return; }
-  const r = await call('POST', '/api/apps/obs-studio/config', {config: cfg});
-  m.dataset.hold = '1'; msg(m, r.ok ? 'Saved. The Mac agent is told at the next check.' : 'FAILED to save: ' + errText(r.data, r.status, 'save monitor settings'), r.ok ? 'ok' : 'bad');
+  // Only the RESTRICTIVE part of a change reaches the Mac before the save, and it is saved only if the
+  // Mac echoes it back: a saved-but-undelivered restriction would read as protection that is not there.
+  // The relaxing part is applied after a successful save, so a failed save never leaves the Mac more
+  // permissive than the saved setting (a mixed change, auto-restart on with a lower cap, stays safe).
+  const was = monitor || {};
+  const apply = (p) => call('POST', API + '/monitor/apply', p);
+  const echoed = (a, p) => a.ok && a.data && a.data.agent && a.data.agent.auto_restart === p.auto_restart && a.data.agent.restart_cap_per_hour === p.restart_cap_per_hour;
+  const wasOn = was.auto_restart === undefined || was.auto_restart === null ? true : !!was.auto_restart;
+  const wasCap = was.restart_cap_per_hour == null ? cfg.restart_cap_per_hour : was.restart_cap_per_hour;
+  const first = {auto_restart: wasOn && cfg.auto_restart, restart_cap_per_hour: Math.min(wasCap, cfg.restart_cap_per_hour)};
+  const restricts = (wasOn && !cfg.auto_restart) || cfg.restart_cap_per_hour < wasCap;
+  let r, note = 'Saved, and the Mac confirms it.';
+  if (restricts) {
+    const a = await apply(first);
+    if (!echoed(a, first)) { m.dataset.hold = '1'; msg(m, 'NOT saved: the Mac did not confirm the restriction (' + (a.ok ? 'its reply did not match' : errText(a.data, a.status, 'apply')) + '). Nothing changed.', 'bad'); setTimeout(() => { delete m.dataset.hold; }, 8000); return; }
+  }
+  r = await call('POST', '/api/apps/obs-studio/config', {config: cfg});
+  if (r.ok && (first.auto_restart !== cfg.auto_restart || first.restart_cap_per_hour !== cfg.restart_cap_per_hour || !restricts)) {
+    const full = {auto_restart: cfg.auto_restart, restart_cap_per_hour: cfg.restart_cap_per_hour};
+    const a = await apply(full);
+    if (!echoed(a, full)) note = 'Saved here, but the Mac did not confirm it yet (' + (a.ok ? 'its reply did not match' : errText(a.data, a.status, 'apply')) + '); the monitor retries at its next check.';
+  }
+  m.dataset.hold = '1'; msg(m, r.ok ? note : 'FAILED to save: ' + errText(r.data, r.status, 'save monitor settings'), r.ok ? (note.startsWith('Saved, and') ? 'ok' : 'bad') : 'bad');
   setTimeout(() => { delete m.dataset.hold; }, 8000); refresh();
 };
 $('refresh-btn').onclick = () => { hostsLoaded = false; loadSecrets().then(refresh); };

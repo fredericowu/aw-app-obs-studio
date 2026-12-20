@@ -3,7 +3,7 @@
   "id": "obs-studio",
   "name": "OBS Studio Streamer",
   "version": "0.24.0",
-  "description": "Run a smooth, GPU-rendered 1080p YouTube live stream from a linked Mac. Installs and supervises OBS Studio on the Mac, checks that the stream is really sending, and reports what is wrong when it is not.",
+  "description": "Run a smooth, GPU-rendered 1080p YouTube live stream from a linked Mac. Installs and supervises OBS Studio on the Mac, checks that the stream is really sending, and reports what is wrong when it is not. Each stream can be monitored and auto-restarted, monitored and alerted only, or left alone.",
   "icon": "radio",
   "category": "Integrations",
   "tier": "inprocess",

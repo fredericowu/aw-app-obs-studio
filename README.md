@@ -77,7 +77,7 @@ through `ctx.watchdog` in `plugin.activate` (interval from config). State lives 
 `.aw-workspace/data/obs-studio/monitor.json`. The Mac agent (v5) owns restarts: a
 persisted restart ledger, `POST /streams/<id>/recover`, and the `auto_restart` /
 `restart_cap_per_hour` policy it applies to its own watchdog and supervisor too.
-A stream with `monitor=false` (per-row checkbox, `obs_stream_update`) is skipped by the monitor and by the agent's restart gate.
+A stream with `monitor=false` is silent (skipped by the monitor and the agent's restart gate). A stream with `auto_restart=false` (agent 7) is still verified and alerted but never restarted by anything automatic; the per-row Recovery select in Settings offers all three modes and shows what the Mac enforces. See `docs/runbooks/recovery-isolation.md`.
 `obs_monitor_status` is the read-only view. See the skill for the full rules.
 
 ## Watchdog
