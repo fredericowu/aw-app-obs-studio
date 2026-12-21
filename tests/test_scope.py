@@ -8,7 +8,7 @@ WORLD = ["/layout.js", "/worldsync.js", "/worldrev.js", "/world_and_rules.json",
          "/gate.js", "/api/status", "/api/world/structure", "/api/world/assets/*",
          "/gestures.js", "/api/stream", "/cid.js", "/tidy.js", "/ambient.js",
          "/worldboot.js", "/waitroom.js", "/worldclock.js",
-         "/vendor/GLTFLoader.js", "/vendor/BufferGeometryUtils.js", "/ops.js"]
+         "/vendor/GLTFLoader.js", "/vendor/BufferGeometryUtils.js", "/cleanup.js", "/md.js", "/ops.js"]
 
 
 def test_merge_required_adds_a_separate_get_only_rule_and_is_idempotent():
@@ -100,10 +100,10 @@ def test_the_ops_feed_is_never_granted_but_its_module_is():
 
 
 def test_the_scope_covers_the_pinned_office_module_graph():
-    # Snapshot of the Office v0.84 graph from app.js (static + required dynamic imports). The live check
+    # Snapshot of the Office v0.97 graph from app.js (static + required dynamic imports). The live check
     # against the real checkout is test_scope_covers_the_office_import_graph below.
-    pinned = {"app.js", "ambient.js", "characters.js", "cid.js", "dj.js", "editor.js", "gate.js", "gestures.js",
-              "inspect.js", "layout.js", "live.js", "models.js", "ops.js", "reload.js", "tidy.js",
+    pinned = {"app.js", "ambient.js", "characters.js", "cid.js", "cleanup.js", "dj.js", "editor.js", "gate.js", "gestures.js",
+              "inspect.js", "layout.js", "live.js", "md.js", "models.js", "ops.js", "reload.js", "tidy.js",
               "vendor/three.module.js", "vendor/GLTFLoader.js", "vendor/BufferGeometryUtils.js", "waitroom.js", "wardrobe.js", "worldboot.js", "worldclock.js",
               "worldrev.js", "worldsync.js"}
     assert _ungranted(pinned) == []
