@@ -53,7 +53,7 @@ verify, bench, screenshot, ensure-scope).
 | `obs_status` | Host state plus one entry per stream. `stream` optional. Never healthy by default. |
 | `obs_install` | Install/upgrade the host agent and pinned OBS (detached; poll `obs_status`). Never touches `streams/`. |
 | `obs_stream_list` | Registered streams with slot, ports, state. |
-| `obs_stream_add` | `id`, `page_url`, optional `page_key_secret`, `stream_key_secret`, `rtmp_server`, `youtube_broadcast_id`, `audio` (`off`/`page`), `audio_upstream` + `audio_key_secret` (together), `autostart`, `width/height/fps/bitrate_kbps`. Names only. |
+| `obs_stream_add` | `id`, `page_url`, optional `page_key_secret`, `stream_key_secret`, `rtmp_server`, `youtube_broadcast_id`, `youtube_privacy` (`private` default/`unlisted`/`public`), `audio` (`off`/`page`), `audio_upstream` + `audio_key_secret` (together), `autostart`, `width/height/fps/bitrate_kbps`. Names only. |
 | `obs_stream_remove` | `stream`. Refuses while its OBS runs. Deletes the stream dir on the Mac. |
 | `obs_stream_update` | `stream` plus any of `page_url`, `audio`, `autostart`, `monitor`, `rtmp_server`, secret names, `youtube_broadcast_id`, video. `id` and `slot` never change. Refused while the stream runs (the Mac refuses; the registry rolls back), except `monitor`, which changes live. A key value is refused: names only. |
 | `obs_stream_reconcile` | `stream`. Re-create from the stored spec after `missing_on_host`; no-op on a running stream when nothing changed. |
@@ -139,7 +139,24 @@ Per stream: `stopped`, `starting`, `running` (OBS up, not streaming), `sending`,
 only) and `not_in_registry` (Mac only).
 
 **Only `sending` plus `obs_verify ok` means the stream is up**, and even then
-the app cannot see whether YouTube shows the broadcast live.
+`obs_verify.youtube` is the check that YouTube shows it live (needs the OAuth setup below).
+
+## YouTube broadcast lifecycle (OAuth)
+
+OBS sending is not YouTube live: a broadcast bound to the key must be `live`.
+`obs_start` (real ingest) and every monitor auto-restart now find or create that
+broadcast through the YouTube Data API, bind it, wait for the ingest and go live,
+then store its id in `youtube_broadcast_id`. Privacy is `youtube_privacy`
+(default **private**; `public` only when explicitly set, and only on the owner's go).
+Details: `docs/runbooks/youtube-broadcast-lifecycle.md`.
+
+**One-time owner steps** (no agent can do them): Google Cloud project -> enable
+YouTube Data API v3 -> OAuth consent screen **published to Production** (Testing-mode
+refresh tokens expire in 7 days) -> OAuth client (Desktop) -> consent once as the
+channel owner for scope `https://www.googleapis.com/auth/youtube` -> store aw-secrets
+`youtube_oauth_client` (JSON `{"client_id","client_secret"}`) and
+`youtube_oauth_refresh_token`, with `agent:obs-studio` in their `auto_approve_for`.
+Until then `obs_start` says `youtube: needs_oauth` and `obs_verify` reports `needs_oauth`.
 
 ## obs_verify layers
 
@@ -153,7 +170,9 @@ the app cannot see whether YouTube shows the broadcast live.
 - `audio` (when mode is `page`): `silent`, `blocked_paths` (403 on a DJ audio path
   in the last 120 s), `rejected_paths` (401: the key itself is invalid or revoked).
 - `key_matches_vault`: `true`, `false` (re-sync and restart) or `null` (named reason).
-- YouTube watch page: best effort, says `unknown` rather than ok.
+- `youtube`: with OAuth credentials, the Data API's `lifeCycleStatus` + ingest `streamStatus`
+  (`source: api`; `not_live` makes `ok` false). Without them: the watch-page scraper flagged
+  `oauth: needs_oauth`, or `status: needs_oauth`. Never ok by default.
 
 **Fps alone proves nothing.** It only shows the canvas repaints. Always look at a
 viewed `obs_screenshot` (live data, characters, LIVE pill, not a CONNECTING or

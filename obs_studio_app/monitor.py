@@ -28,7 +28,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import host, registry, remote_host, settings, status
+from . import host, registry, remote_host, settings, status, youtube_api
 
 log = logging.getLogger("aw_apps.obs-studio.monitor")
 
@@ -311,6 +311,16 @@ def gather(cfg: dict, config: dict, sleep=time.sleep, state: dict | None = None)
     return facts
 
 
+def _ensure_broadcast(sid: str) -> None:
+    """After a restart: re-ensure the YouTube broadcast (idempotent; never raises, a
+    missing OAuth credential is reported by verify, not by failing the recover)."""
+    try:
+        if youtube_api.credentials_configured():
+            youtube_api.ensure_for_stream(sid, wait_s=45.0)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("obs monitor: youtube ensure for %s failed (%s)", sid, type(exc).__name__)
+
+
 def run_once(config: dict, now: float | None = None, sleep=time.sleep) -> dict:
     now = time.time() if now is None else now
     cfg = settings.resolve(config)
@@ -344,6 +354,7 @@ def run_once(config: dict, now: float | None = None, sleep=time.sleep) -> dict:
         if act["type"] == "recover":
             try:
                 host.stream_recover(act["stream"])
+                _ensure_broadcast(act["stream"])
             except (host.AgentError, remote_host.HostOffline, remote_host.HostCommandFailed) as exc:
                 refused.add(act["stream"])
                 state, more = after_recover(state, act["stream"], str(exc))
