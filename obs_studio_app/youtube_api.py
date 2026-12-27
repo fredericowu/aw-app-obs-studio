@@ -155,7 +155,7 @@ class Session:
             reason = _reason(out)
             if reason in ("invalid_grant", "invalid_client", "unauthorized_client") or status in (400, 401):
                 raise NeedsOAuth(f"Google refused the refresh token ({reason or 'HTTP %s' % status}): the owner "
-                                 "must redo the one-time consent and store a new refresh token in secret '{self.refresh_secret}'")
+                                 f"must redo the one-time consent and store a new refresh token in secret '{self.refresh_secret}'")
             raise YouTubeError(f"token exchange failed (HTTP {status} {reason})".strip())
         self._token = out["access_token"]
         self._expires = self.clock() + float(out.get("expires_in") or 3600)
