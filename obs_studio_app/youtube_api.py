@@ -303,7 +303,15 @@ def status_path() -> str:
     return os.path.join(registry.data_dir(), "youtube_lifecycle.json")
 
 
+_status_lock = threading.Lock()
+
+
 def _write_status(sid: str, result: dict) -> None:
+    with _status_lock:      # one shared file: serialise the read-modify-write across streams
+        _write_status_locked(sid, result)
+
+
+def _write_status_locked(sid: str, result: dict) -> None:
     path = status_path()
     try:
         with open(path, encoding="utf-8") as fh:

@@ -312,11 +312,12 @@ def gather(cfg: dict, config: dict, sleep=time.sleep, state: dict | None = None)
 
 
 def _ensure_broadcast(sid: str) -> None:
-    """After a restart: re-ensure the YouTube broadcast (idempotent; never raises, a
-    missing OAuth credential is reported by verify, not by failing the recover)."""
+    """After a restart: re-ensure the YouTube broadcast in a background thread, so the
+    tick never waits on YouTube (idempotent; never raises, a missing OAuth credential is
+    reported by verify, not by failing the recover)."""
     try:
         if youtube_api.credentials_configured():
-            youtube_api.ensure_for_stream(sid, wait_s=45.0)
+            youtube_api.ensure_in_background(sid)
     except Exception as exc:  # noqa: BLE001
         log.warning("obs monitor: youtube ensure for %s failed (%s)", sid, type(exc).__name__)
 
