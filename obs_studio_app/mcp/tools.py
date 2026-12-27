@@ -207,7 +207,7 @@ def _deliver_and_start(plan: dict, override, stop_first: bool = False) -> str:
     yt = "skipped (local test sink)"
     if not plan["local"]:
         # idempotent: create/bind the broadcast and go live once YouTube sees the ingest (background; never fails the start)
-        yt = "ensuring in background" if youtube_api.credentials_configured() else "needs_oauth"
+        yt = "ensuring in background" if youtube_api.credentials_configured(entry=entry) else "needs_oauth"
         if yt != "needs_oauth":
             youtube_api.ensure_in_background(sid)
     return json.dumps({"stream": sid, "state": out.get("state", "starting"), "takeover": takeover,
@@ -291,7 +291,7 @@ def _obs_verify(args: dict) -> str:
     override = _override(args)
     out = host.stream_verify(sid, override)
     out.update(_key_matches_vault(sid, entry, override))
-    out["youtube"] = youtube_api.verify_state(entry.get("youtube_broadcast_id"), youtube.watch_state)
+    out["youtube"] = youtube_api.verify_state(entry.get("youtube_broadcast_id"), youtube.watch_state, entry=entry)
     last = youtube_api.last_status(sid)
     if last:
         out["youtube_lifecycle"] = last
@@ -347,6 +347,10 @@ def _obs_screenshot(args: dict) -> str:
 _HOST_PROP = {"remote_host_id": {"type": "string",
                                  "description": "Override the configured host id for this call."}}
 _STREAM = {"type": "string", "description": "Stream id, e.g. 'office'. Required: there is no default stream."}
+_YT_OAUTH = {
+    "youtube_oauth_client_secret": {"type": "string", "description": "Vault secret NAME of this stream's YouTube OAuth client (default youtube_oauth_client)."},
+    "youtube_oauth_refresh_secret": {"type": "string", "description": "Vault secret NAME of this stream's YouTube OAuth refresh token (default youtube_oauth_refresh_token)."},
+}
 _VIDEO = {k: {"type": "integer"} for k in registry.VIDEO_KEYS}
 _AUDIO_UP = {
     "audio_upstream": {"type": "string", "description": "Optional https base URL (no path, query or credentials) "
@@ -388,6 +392,7 @@ TOOLS = [
             "stream_key_secret": {"type": "string", "description": "Vault secret NAME of the YouTube key. Two streams may not name the same secret."},
             "rtmp_server": {"type": "string", "description": "rtmp(s) ingest URL; default is YouTube's. A 127.0.0.1 sink is a test target."},
             "youtube_broadcast_id": {"type": "string"},
+            **_YT_OAUTH,
             "youtube_privacy": {"type": "string", "enum": ["private", "unlisted", "public"], "description": "Privacy of a broadcast this app creates (default private; public only when set explicitly)."},
             "audio": {"type": "string", "enum": ["off", "page"]},
             "autostart": {"type": "boolean"},
@@ -397,7 +402,7 @@ TOOLS = [
     },
     {
         "name": "obs_stream_update",
-        "description": "Edit a registered stream (page_url, audio, autostart, rtmp_server, secret NAMES, "
+        "description": "Edit a registered stream (page_url, audio, autostart, rtmp_server, secret NAMES incl. youtube_oauth_client_secret / youtube_oauth_refresh_secret, "
                        "youtube_broadcast_id, youtube_privacy, video settings, monitor, auto_restart). id and slot never change. Everything but "
                        "monitor and auto_restart is refused while the stream runs (stop it first); those two "
                        "(per-stream opt-outs) change live; auto_restart=false needs agent 7 and is refused before the push otherwise; the registry is rolled back if the Mac refuses. Secret "
@@ -408,6 +413,7 @@ TOOLS = [
             "autostart": {"type": "boolean"}, "monitor": {"type": "boolean"}, "auto_restart": {"type": "boolean"}, "rtmp_server": {"type": "string"},
             "page_key_secret": {"type": "string"}, "stream_key_secret": {"type": "string"}, **_AUDIO_UP,
             "youtube_broadcast_id": {"type": "string"},
+            **_YT_OAUTH,
             "youtube_privacy": {"type": "string", "enum": ["private", "unlisted", "public"], "description": "Privacy of a broadcast this app creates (default private; public only when set explicitly)."},
             **_VIDEO, **_HOST_PROP}},
     },

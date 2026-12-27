@@ -234,3 +234,64 @@ def test_verify_expired_token_reports_needs_oauth():
 
 def test_verify_survives_real_scraper_signature():
     assert ya.verify_state(None, youtube.watch_state, configured=False)["status"] == "needs_oauth"
+
+
+# ---- per-stream OAuth secret NAMES (default to the shared names when unset)
+
+def _lister(*names):
+    return lambda method, path: (200, {"secrets": [{"name": n} for n in names]})
+
+
+def test_secret_names_default_and_override():
+    assert ya.secret_names(None) == ("youtube_oauth_client", "youtube_oauth_refresh_token")
+    assert ya.secret_names({}) == ("youtube_oauth_client", "youtube_oauth_refresh_token")
+    assert ya.secret_names({"youtube_oauth_client_secret": "c2", "youtube_oauth_refresh_secret": "r2"}) == ("c2", "r2")
+
+
+def test_credentials_configured_checks_the_streams_own_names():
+    custom = {"youtube_oauth_client_secret": "c2", "youtube_oauth_refresh_secret": "r2"}
+    assert ya.credentials_configured(_lister("youtube_oauth_client", "youtube_oauth_refresh_token"))
+    assert not ya.credentials_configured(_lister("youtube_oauth_client", "youtube_oauth_refresh_token"), custom)
+    assert ya.credentials_configured(_lister("c2", "r2"), custom)
+    assert not ya.credentials_configured(_lister("c2", "r2"))
+
+
+def test_session_fetches_the_configured_secret_names():
+    seen = []
+
+    def fetch_named(name, reason):
+        seen.append(name)
+        return json.dumps({"client_id": "id", "client_secret": CSEC}) if name == "c2" else REFRESH
+    sess = ya.Session(transport=Fake(), fetch=fetch_named,
+                      entry={"youtube_oauth_client_secret": "c2", "youtube_oauth_refresh_secret": "r2"})
+    sess.token()
+    assert seen == ["c2", "r2"]
+
+
+def test_session_default_names_unchanged():
+    seen = []
+    ya.Session(transport=Fake(), fetch=lambda n, r: (seen.append(n), fetch(n, r))[1]).token()
+    assert seen == ["youtube_oauth_client", "youtube_oauth_refresh_token"]
+
+
+def test_registry_oauth_secret_names_validate_clear_and_hold_names_only(tmp_path):
+    reg = _reg_with(tmp_path, youtube_oauth_client_secret="c2", youtube_oauth_refresh_secret="r2")
+    assert reg.get("radio")["youtube_oauth_client_secret"] == "c2"
+    with pytest.raises(registry.RegistryError, match="NAME"):
+        reg.update("radio", {"youtube_oauth_refresh_secret": "has space"})
+    _, new = reg.update("radio", {"youtube_oauth_client_secret": ""})
+    assert "youtube_oauth_client_secret" not in new and new["youtube_oauth_refresh_secret"] == "r2"
+
+
+def test_ensure_for_stream_reports_the_streams_secret_names_when_missing(tmp_path, monkeypatch):
+    monkeypatch.setenv("AW_WORKSPACE_HOME", str(tmp_path / "home"))
+    reg = _reg_with(tmp_path, youtube_oauth_client_secret="c2", youtube_oauth_refresh_secret="r2")
+    monkeypatch.setattr(secrets_client, "_call", _lister("youtube_oauth_client", "youtube_oauth_refresh_token"))
+    out = ya.ensure_for_stream("radio", None, reg)
+    assert out["status"] == "needs_oauth" and "c2 / r2" in out["reason"]
+
+
+def test_verify_state_uses_the_entry_names():
+    custom = {"youtube_oauth_client_secret": "c2", "youtube_oauth_refresh_secret": "r2"}
+    out = ya.verify_state(None, scrape(), configured=False, entry=custom)
+    assert out["status"] == "needs_oauth" and "c2, r2" in out["reason"]

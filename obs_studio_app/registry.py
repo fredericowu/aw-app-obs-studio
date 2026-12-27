@@ -19,7 +19,7 @@ SECRET_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,80}$")
 MAX_SLOTS = 8
 VIDEO_KEYS = ("width", "height", "fps", "bitrate_kbps")
 EDITABLE = ("page_url", "audio", "autostart", "monitor", "auto_restart", "rtmp_server", "page_key_secret", "stream_key_secret",
-            "youtube_broadcast_id", "youtube_privacy", "audio_upstream", "audio_key_secret", "office_feed") + VIDEO_KEYS
+            "youtube_oauth_client_secret", "youtube_oauth_refresh_secret", "youtube_broadcast_id", "youtube_privacy", "audio_upstream", "audio_key_secret", "office_feed") + VIDEO_KEYS
 
 
 class RegistryError(ValueError):
@@ -82,7 +82,8 @@ def _clean(spec: dict) -> dict:
         if parts.scheme not in ("rtmp", "rtmps") or not parts.hostname or parts.username or parts.query:
             raise RegistryError("rtmp_server must be an rtmp:// or rtmps:// URL without credentials")
         entry["rtmp_server"] = str(server)
-    for key in ("page_key_secret", "stream_key_secret", "youtube_broadcast_id"):
+    for key in ("page_key_secret", "stream_key_secret", "youtube_oauth_client_secret",
+                "youtube_oauth_refresh_secret", "youtube_broadcast_id"):
         value = spec.get(key)
         if value:
             if key.endswith("_secret") and not SECRET_NAME_RE.match(str(value)):

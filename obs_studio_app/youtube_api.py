@@ -85,8 +85,17 @@ def _reason(body: dict) -> str:
 
 # -------------------------------------------------------------- credentials
 
-def credentials_configured(lister=None) -> bool:
-    """True when both secrets exist in aw-secrets (a free, ungated listing)."""
+def secret_names(entry: dict | None = None) -> tuple[str, str]:
+    """The (client, refresh token) secret NAMES for a stream: the per-stream
+    ``youtube_oauth_client_secret`` / ``youtube_oauth_refresh_secret`` when set, else the
+    shared defaults. Names only, never values."""
+    entry = entry or {}
+    return (entry.get("youtube_oauth_client_secret") or CLIENT_SECRET_NAME,
+            entry.get("youtube_oauth_refresh_secret") or REFRESH_SECRET_NAME)
+
+
+def credentials_configured(lister=None, entry: dict | None = None) -> bool:
+    """True when both secrets (this stream's, or the defaults) exist in aw-secrets (a free, ungated listing)."""
     try:
         status, listing = (lister or secrets_client._call)("GET", f"{secrets_client.PREFIX}/secrets")
     except secrets_client.SecretError:
@@ -94,11 +103,12 @@ def credentials_configured(lister=None) -> bool:
     if status != 200:
         return False
     names = {s.get("name") for s in (listing or {}).get("secrets", [])}
-    return CLIENT_SECRET_NAME in names and REFRESH_SECRET_NAME in names
+    client, refresh = secret_names(entry)
+    return client in names and refresh in names
 
 
-def _parse_client(raw: str) -> tuple[str, str]:
-    """``youtube_oauth_client`` holds JSON ``{"client_id","client_secret"}`` (Google's
+def _parse_client(raw: str, name: str = CLIENT_SECRET_NAME) -> tuple[str, str]:
+    """The client secret (default ``youtube_oauth_client``) holds JSON ``{"client_id","client_secret"}`` (Google's
     downloaded ``client_secret.json`` with an ``installed``/``web`` wrapper also works)
     or ``client_id:client_secret``."""
     raw = raw.strip()
@@ -114,14 +124,15 @@ def _parse_client(raw: str) -> tuple[str, str]:
     else:
         cid = csec = None
     if not cid or not csec:
-        raise NeedsOAuth(f"secret '{CLIENT_SECRET_NAME}' is not a client_id and client_secret pair")
+        raise NeedsOAuth(f"secret '{name}' is not a client_id and client_secret pair")
     return str(cid).strip(), str(csec).strip()
 
 
 class Session:
     """Holds one access token in memory. ``reason`` is the aw-secrets read reason."""
 
-    def __init__(self, transport=None, fetch=None, clock=time.time) -> None:
+    def __init__(self, transport=None, fetch=None, clock=time.time, entry: dict | None = None) -> None:
+        self.client_secret, self.refresh_secret = secret_names(entry)
         self.transport = transport or default_transport
         self.fetch = fetch or secrets_client.fetch_secret
         self.clock = clock
@@ -132,11 +143,11 @@ class Session:
         if self._token and self.clock() < self._expires - 60:
             return self._token
         try:
-            client = self.fetch(CLIENT_SECRET_NAME, "obs-studio: YouTube OAuth client")
-            refresh = self.fetch(REFRESH_SECRET_NAME, "obs-studio: YouTube OAuth refresh token")
+            client = self.fetch(self.client_secret, "obs-studio: YouTube OAuth client")
+            refresh = self.fetch(self.refresh_secret, "obs-studio: YouTube OAuth refresh token")
         except secrets_client.SecretError as exc:
             raise NeedsOAuth(str(exc)) from None
-        cid, csec = _parse_client(client)
+        cid, csec = _parse_client(client, self.client_secret)
         body = urllib.parse.urlencode({"client_id": cid, "client_secret": csec, "refresh_token": refresh,
                                        "grant_type": "refresh_token"}).encode()
         status, out = self.transport("POST", TOKEN_URL, {"Content-Type": "application/x-www-form-urlencoded"}, body)
@@ -144,7 +155,7 @@ class Session:
             reason = _reason(out)
             if reason in ("invalid_grant", "invalid_client", "unauthorized_client") or status in (400, 401):
                 raise NeedsOAuth(f"Google refused the refresh token ({reason or 'HTTP %s' % status}): the owner "
-                                 "must redo the one-time consent and store a new youtube_oauth_refresh_token")
+                                 "must redo the one-time consent and store a new refresh token in secret '{self.refresh_secret}'")
             raise YouTubeError(f"token exchange failed (HTTP {status} {reason})".strip())
         self._token = out["access_token"]
         self._expires = self.clock() + float(out.get("expires_in") or 3600)
@@ -268,13 +279,14 @@ def api_state(sess: Session, broadcast_id: str) -> dict:
     return out
 
 
-def verify_state(broadcast_id: str | None, scrape, sess: Session | None = None, configured=None) -> dict:
+def verify_state(broadcast_id: str | None, scrape, sess: Session | None = None, configured=None,
+                 entry: dict | None = None) -> dict:
     """Layer 4. With credentials: the API's answer. Without: the watch-page scraper, flagged
     ``oauth: needs_oauth``; a scraper that cannot tell is reported as ``needs_oauth``, never ok."""
-    have = credentials_configured() if configured is None else configured
+    have = credentials_configured(entry=entry) if configured is None else configured
     if have and broadcast_id:
         try:
-            return api_state(sess or Session(), broadcast_id)
+            return api_state(sess or Session(entry=entry), broadcast_id)
         except NeedsOAuth as exc:
             return {"status": "needs_oauth", "reason": str(exc)[:200]}
         except YouTubeError as exc:
@@ -285,7 +297,7 @@ def verify_state(broadcast_id: str | None, scrape, sess: Session | None = None, 
     if seen.get("status") in ("live", "not_live"):
         return {**seen, "source": "scraper", "oauth": "needs_oauth"}
     return {"status": "needs_oauth", "source": "scraper",
-            "reason": f"no YouTube OAuth credentials ({CLIENT_SECRET_NAME}, {REFRESH_SECRET_NAME}): see the runbook"}
+            "reason": f"no YouTube OAuth credentials ({', '.join(secret_names(entry))}): see the runbook"}
 
 
 # ------------------------------------------------------- per-stream runner
@@ -338,17 +350,17 @@ def ensure_for_stream(sid: str, sess: Session | None = None, reg: registry.Regis
     """Idempotent entry point for obs_start and the monitor. Never raises: the outcome is
     returned and saved to ``youtube_lifecycle.json`` (no secret in it)."""
     reg = reg or registry.Registry()
-    sess = sess or Session()
     with _lock(sid):
         result: dict
         try:
             entry = reg.get(sid)
+            sess = sess or Session(entry=entry)
             name = entry.get("stream_key_secret")
             if not name:
                 result = {"ok": False, "status": "skipped", "reason": "stream has no stream_key_secret"}
-            elif not (credentials_configured() if configured is None else configured):
+            elif not (credentials_configured(entry=entry) if configured is None else configured):
                 result = {"ok": False, "status": "needs_oauth",
-                          "reason": f"{CLIENT_SECRET_NAME} / {REFRESH_SECRET_NAME} are not in aw-secrets"}
+                          "reason": f"{' / '.join(secret_names(entry))} are not in aw-secrets"}
             else:
                 try:
                     key = sess.fetch(name, f"obs-studio: match the YouTube liveStream for stream {sid}")

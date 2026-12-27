@@ -1126,7 +1126,7 @@ def test_repeated_explicit_starts_do_not_bypass_the_connecting_guard(tmp_path, m
 def test_obs_start_real_ingest_ensures_the_broadcast_in_background(mac, monkeypatch):
     add_stream()
     ensured = []
-    monkeypatch.setattr(youtube_api, "credentials_configured", lambda *a: True)
+    monkeypatch.setattr(youtube_api, "credentials_configured", lambda *a, **k: True)
     monkeypatch.setattr(youtube_api, "ensure_in_background", lambda sid: ensured.append(sid))
     out = run("obs_start", stream="office", takeover=True)
     assert ensured == ["office"] and out["youtube"] == "ensuring in background"
@@ -1134,7 +1134,7 @@ def test_obs_start_real_ingest_ensures_the_broadcast_in_background(mac, monkeypa
 
 def test_obs_start_without_oauth_reports_needs_oauth_and_still_starts(mac, monkeypatch):
     add_stream()
-    monkeypatch.setattr(youtube_api, "credentials_configured", lambda *a: False)
+    monkeypatch.setattr(youtube_api, "credentials_configured", lambda *a, **k: False)
     monkeypatch.setattr(youtube_api, "ensure_in_background", lambda sid: pytest.fail("no credentials, no ensure"))
     out = run("obs_start", stream="office", takeover=True)
     assert out["youtube"] == "needs_oauth" and out["state"]
@@ -1142,6 +1142,6 @@ def test_obs_start_without_oauth_reports_needs_oauth_and_still_starts(mac, monke
 
 def test_obs_start_local_sink_never_touches_youtube(mac, monkeypatch):
     add_stream()
-    monkeypatch.setattr(youtube_api, "credentials_configured", lambda *a: pytest.fail("must not ask"))
+    monkeypatch.setattr(youtube_api, "credentials_configured", lambda *a, **k: pytest.fail("must not ask"))
     out = run("obs_start", stream="office", rtmp_server="rtmp://127.0.0.1:1935/live")
     assert out["youtube"].startswith("skipped")

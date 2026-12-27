@@ -36,7 +36,8 @@ already bound and live is left alone. A `complete`/`revoked` one is never reused
    the scope `https://www.googleapis.com/auth/youtube` (offline access, so a
    refresh token is issued; e.g. OAuth Playground with your own client, or a
    one-off local consent script) and keep the **refresh token**.
-6. Store two secrets in Apps > Secrets (names are fixed):
+6. Store two secrets in Apps > Secrets (default names below; override per stream, see
+   "Choosing the secret names"):
    - `youtube_oauth_client`: JSON `{"client_id":"...","client_secret":"..."}`
      (Google's downloaded `client_secret.json` also works), or `client_id:client_secret`.
    - `youtube_oauth_refresh_token`: the refresh token.
@@ -46,6 +47,21 @@ already bound and live is left alone. A `complete`/`revoked` one is never reused
 Until both secrets exist, the app does nothing new: `obs_start` reports
 `"youtube": "needs_oauth"` and `obs_verify` reports `youtube.status = needs_oauth`
 (never ok by default).
+
+## Choosing the secret names
+
+The two names above are the defaults. A stream can point at other secrets (names only,
+never values) so every credential stays in aw-secrets and is named in the stream's config:
+
+```
+obs_stream_update stream=<id> youtube_oauth_client_secret=<name> youtube_oauth_refresh_secret=<name>
+```
+
+Also accepted by `obs_stream_add` and `obs-studio streams add --youtube-oauth-client-secret ...
+--youtube-oauth-refresh-secret ...`, and shown by `obs_stream_list`. Unset (or `""` to clear) means
+the defaults, so existing streams behave exactly as before. Each name must exist in aw-secrets
+(`obs_start` reports `needs_oauth` otherwise) and carry `agent:obs-studio` in `auto_approve_for`.
+Edits are refused while the stream runs, like the other secret names.
 
 ## Privacy
 
