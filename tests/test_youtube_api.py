@@ -268,6 +268,12 @@ def test_session_fetches_the_configured_secret_names():
     assert seen == ["c2", "r2"]
 
 
+def test_refused_refresh_token_names_the_streams_refresh_secret():
+    sess = ya.Session(transport=Fake(token_status=400), fetch=fetch, entry={"youtube_oauth_refresh_secret": "r2"})
+    with pytest.raises(ya.NeedsOAuth, match="secret 'r2'"):
+        sess.token()
+
+
 def test_session_default_names_unchanged():
     seen = []
     ya.Session(transport=Fake(), fetch=lambda n, r: (seen.append(n), fetch(n, r))[1]).token()
