@@ -469,10 +469,10 @@ def test_a_recover_re_ensures_the_youtube_broadcast_only_with_credentials(runner
     from obs_studio_app import youtube_api
     ensured = []
     monkeypatch.setattr(youtube_api, "ensure_in_background", lambda sid: ensured.append(sid))
-    monkeypatch.setattr(youtube_api, "credentials_configured", lambda *a: False)
+    monkeypatch.setattr(youtube_api, "credentials_configured", lambda *a, **k: False)
     monitor.run_once({"remote_host_id": "h1"}, now=T0, sleep=lambda s: None)
     assert runner["recover"] == ["office"] and ensured == []
     runner["recover"].clear()
-    monkeypatch.setattr(youtube_api, "credentials_configured", lambda *a: True)
+    monkeypatch.setattr(youtube_api, "credentials_configured", lambda *a, **k: True)
     monitor.run_once({"remote_host_id": "h1"}, now=T0 + 600, sleep=lambda s: None)
     assert ensured == runner["recover"] and ensured

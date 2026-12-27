@@ -168,7 +168,9 @@ def _streams(rest: list[str]) -> int:
         for flag, key in (("--page-key-secret", "page_key_secret"),
                           ("--stream-key-secret", "stream_key_secret"), ("--audio", "audio"),
                           ("--audio-upstream", "audio_upstream"), ("--audio-key-secret", "audio_key_secret"),
-                          ("--rtmp-server", "rtmp_server")):
+                          ("--rtmp-server", "rtmp_server"),
+                          ("--youtube-oauth-client-secret", "youtube_oauth_client_secret"),
+                          ("--youtube-oauth-refresh-secret", "youtube_oauth_refresh_secret")):
             if _flag(rest, flag):
                 spec[key] = _flag(rest, flag)
         if "--office-feed" in rest:
