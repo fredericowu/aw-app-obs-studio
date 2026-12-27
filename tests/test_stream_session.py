@@ -18,7 +18,7 @@ import obs_ws  # noqa: E402
 import streams  # noqa: E402
 import watchdog  # noqa: E402
 
-from obs_studio_app import host, registry, remote_host, secrets_client, youtube  # noqa: E402
+from obs_studio_app import host, registry, remote_host, secrets_client, youtube, youtube_api  # noqa: E402
 from obs_studio_app.mcp import tools  # noqa: E402
 
 KEY = "abcd-efgh-ijkl-mnop-qrst"
@@ -900,11 +900,11 @@ def test_verify_says_no_key_when_none_was_delivered(mac):
     assert out["key_matches_vault"] is False and out["ok"] is False
 
 
-def test_verify_reports_layer_4_as_unknown_by_default(mac, monkeypatch):
+def test_verify_reports_layer_4_as_needs_oauth_by_default(mac, monkeypatch):
     add_stream()
     monkeypatch.setattr(youtube, "_fetch", lambda url: (_ for _ in ()).throw(AssertionError("must not fetch")))
     out = run("obs_verify", stream="office")
-    assert out["youtube"]["status"] == "unknown" and "broadcast" in out["youtube"]["reason"]
+    assert out["youtube"]["status"] == "needs_oauth" and "OAuth" in out["youtube"]["reason"]
 
 
 @pytest.mark.parametrize("html,want", [('..."isLiveNow":true...', "live"), ('"isLiveNow":false', "not_live"),
@@ -1121,3 +1121,27 @@ def test_repeated_explicit_starts_do_not_bypass_the_connecting_guard(tmp_path, m
         st.reapply = True
         assert st.start_output()
     assert [c[0] for c in st.ws.calls].count("StartStream") == 1
+
+
+def test_obs_start_real_ingest_ensures_the_broadcast_in_background(mac, monkeypatch):
+    add_stream()
+    ensured = []
+    monkeypatch.setattr(youtube_api, "credentials_configured", lambda *a: True)
+    monkeypatch.setattr(youtube_api, "ensure_in_background", lambda sid: ensured.append(sid))
+    out = run("obs_start", stream="office", takeover=True)
+    assert ensured == ["office"] and out["youtube"] == "ensuring in background"
+
+
+def test_obs_start_without_oauth_reports_needs_oauth_and_still_starts(mac, monkeypatch):
+    add_stream()
+    monkeypatch.setattr(youtube_api, "credentials_configured", lambda *a: False)
+    monkeypatch.setattr(youtube_api, "ensure_in_background", lambda sid: pytest.fail("no credentials, no ensure"))
+    out = run("obs_start", stream="office", takeover=True)
+    assert out["youtube"] == "needs_oauth" and out["state"]
+
+
+def test_obs_start_local_sink_never_touches_youtube(mac, monkeypatch):
+    add_stream()
+    monkeypatch.setattr(youtube_api, "credentials_configured", lambda *a: pytest.fail("must not ask"))
+    out = run("obs_start", stream="office", rtmp_server="rtmp://127.0.0.1:1935/live")
+    assert out["youtube"].startswith("skipped")

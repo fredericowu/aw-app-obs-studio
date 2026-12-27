@@ -463,3 +463,16 @@ def test_status_shows_the_monitor_flag_per_stream():
     reg = {"office": {"slot": 0, "monitor": False}, "radio": {"slot": 1}}
     out = status.with_streams({"state": "sending", "agent_streams": {"office": {"state": "sending"}, "radio": {"state": "sending"}}}, reg)
     assert out["streams"]["office"]["monitor"] is False and out["streams"]["radio"]["monitor"] is True
+
+
+def test_a_recover_re_ensures_the_youtube_broadcast_only_with_credentials(runner, monkeypatch):
+    from obs_studio_app import youtube_api
+    ensured = []
+    monkeypatch.setattr(youtube_api, "ensure_in_background", lambda sid: ensured.append(sid))
+    monkeypatch.setattr(youtube_api, "credentials_configured", lambda *a: False)
+    monitor.run_once({"remote_host_id": "h1"}, now=T0, sleep=lambda s: None)
+    assert runner["recover"] == ["office"] and ensured == []
+    runner["recover"].clear()
+    monkeypatch.setattr(youtube_api, "credentials_configured", lambda *a: True)
+    monitor.run_once({"remote_host_id": "h1"}, now=T0 + 600, sleep=lambda s: None)
+    assert ensured == runner["recover"] and ensured
